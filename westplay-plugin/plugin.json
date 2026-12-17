@@ -1,7 +1,7 @@
 {
   "id": "coachannouncer",
   "name": "客运报站",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "api": 1,
   "entry": "main.js",
   "styles": [

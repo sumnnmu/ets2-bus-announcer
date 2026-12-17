@@ -1618,7 +1618,7 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
 }
 
 {
-  // 共享公式与时长表单点（config.js）：状态机与 HUD 必须同一口径
+  // 共享公式与时长表单点（config.js）：状态机统一使用同一口径
   assert.equal(reachOf(0, 600), 600, '停车时退回设置距离');
   assert.equal(reachOf(10, 600), 250, '低速按 25 秒算，但不低于 250 m');
   assert.equal(reachOf(20, 600), 500, '20 m/s × 25 s = 500 m');

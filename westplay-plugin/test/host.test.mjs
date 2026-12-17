@@ -233,13 +233,6 @@ function makeHost() {
         api.overlay = { id, component, position };
       },
     },
-    ui: {
-      React: {
-        createElement: () => ({}),
-        useState: () => [null, () => {}],
-        useEffect: () => {},
-      },
-    },
   };
   api.store = store;
   api.settings = settings;
@@ -257,10 +250,7 @@ assert.equal(api.app.launcher, 12);
 assert.match(api.app.icons.light, /icon\.svg$/);
 assert.equal(typeof api.app.render, 'function');
 
-assert.ok(api.overlay, '应注册仪表 HUD');
-assert.equal(api.overlay.id, 'coachannouncer');
-assert.equal(api.overlay.position, 'hud');
-assert.equal(typeof api.overlay.component, 'function');
+assert.equal(api.overlay, undefined, '不应再注册仪表小条');
 
 // 挂载应用页
 const container = doc.createElement('div');
@@ -501,44 +491,6 @@ assert.ok(removed.includes('wp-coach-until'), '卸载要撤掉"我们在说话"�
   assert.deepEqual(duckLog, [true, false], '提前返回路径也必须释放旧 duck');
   globalThis.fetch = originalFetch;
   FakeAudio.autoEnd = true;
-}
-
-// 1.5.16：HUD 渲染异常时返回 null 而不是抛出
-{
-  const { createHud } = await import('../ui/hud.js');
-  const logs = [];
-  const fakeReact = {
-    useState: (init) => [init(), () => {}],
-    useEffect: (fn) => {
-      fn();
-    },
-    createElement: () => {
-      throw new Error('boom');
-    },
-  };
-  const Hud = createHud(
-    { React: fakeReact, log: (line) => logs.push(String(line)) },
-    {
-      snapshot: () => ({
-        active: true,
-        auto: true,
-        hud: true,
-        paused: false,
-        shown: true,
-        stopIndex: 0,
-        stopCount: 1,
-        name: 'X',
-        metres: 100,
-        approachMetres: 600,
-        speed: 10,
-      }),
-      subscribe: () => () => {},
-    },
-  );
-  assert.equal(Hud(), null, 'HUD 渲染异常应返回 null');
-  assert.ok(logs.some((line) => line.includes('HUD 渲染失败')), '应记录一次 HUD 渲染失败日志');
-  assert.equal(Hud(), null, '再次渲染仍返回 null');
-  assert.equal(logs.filter((line) => line.includes('HUD 渲染失败')).length, 1, '错误日志不要刷屏');
 }
 
 // 没装百步地图 + voiceYield=always：不能把自己永久判成让路（否则每条播报等 8 秒超时）

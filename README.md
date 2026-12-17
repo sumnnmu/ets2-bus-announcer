@@ -1,6 +1,6 @@
 # 欧卡2客运报站（CoachAnnouncer）
 
-欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.6.3）：
+欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.6.4）：
 不修改游戏文件，在 WestPlay 车机上显示下一站、剩余距离和班次进度，并在合适的时机语音报站；可与百步地图协作，没装百步也能独立运行。
 
 适配基准：**WestPlay CN Vision 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。WestPlay 本体请从 [LucianLuu/WestPlay-CN-Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 下载。
@@ -11,7 +11,6 @@
 ## 功能
 
 - **主屏应用**：下一站、剩余距离（真实公里数）、路线进度、当前速度、本段信息，可调设置和试听
-- **仪表小条**：常驻显示「● 下一站 奥良 · 5.6 km」，进入提前播报距离时圆点转琥珀色，不挡地图操作
 - **自动播报**：下一站、即将到站、中途到站、终点站；欢迎语可选。按车速决定提前量，到站需停稳才报，过期不补播
 - **与百步地图语音协作**：共用同一条路线与站表；打了可选补丁后双方通过共享信号互相让路（导航指令优先），百步报路口时报站自动避让
 - **独立可用**：没有安装百步地图时不依赖它，站名/路线/语音照常工作
@@ -21,7 +20,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.6.3），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
+| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.6.4），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
 | `CoachAnnouncer-Setup.exe`（Release 包内） | 单文件安装器（Node SEA，内嵌插件文件；免 Node.js，安装与 `patch` 子命令一体） |
 | `install.cmd` | 脚本版一键安装（需要 Node.js）：定位 WestPlay、复制插件、登记 `plugins.json`、检测到百步时自动打协作补丁 |
 | `patch-baibu.cmd` | 给百步地图打/还原「语音协作」补丁；同目录有 `CoachAnnouncer-Setup.exe` 时自动转交 `CoachAnnouncer-Setup.exe patch` |
@@ -79,7 +78,7 @@ npm run build:exe                      # 生成 westplay-plugin/build/CoachAnnou
 ## 使用与设置
 
 - 主屏打开「客运报站」可查看下一站、剩余距离、班次进度和当前速度，并试听/暂停播报。
-- 设置项：音量、提前播报距离（默认 600 m）、与百步语音协作方式（自动 / 只在百步静音时播 / 不让路）、仪表小条开关、新单欢迎语开关。
+- 设置项：音量、提前播报距离（默认 600 m）、与百步语音协作方式（自动 / 只在百步静音时播 / 不让路）、新单欢迎语开关。
 - 不打开应用页也照常播报；运行日志在 `文档\WestPlay\logs\app.log`。
 
 ## 开发与验证

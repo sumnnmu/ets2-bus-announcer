@@ -5,7 +5,7 @@
  * activate 必须在 5 秒内 resolve（宿主内部 Promise.race 超时，超时整体回滚），
  * 所以这里不做任何 fetch / 磁盘等待；音频探活全部延后到第一次播报。
  *
- * 装配顺序：适配宿主 → 读设置 → 起声音/百步协作 → 起播报 → 订阅实时状态 → 注册应用/HUD。
+ * 装配顺序：适配宿主 → 读设置 → 起声音/百步协作 → 起播报 → 订阅实时状态 → 注册应用。
  * 播报引擎不依赖界面：不打开应用也照常播。
  */
 
@@ -30,7 +30,6 @@ import { createTripDiag } from './diag.js';
 import { createAudio } from './audio.js';
 import { createBaibu } from './baibu.js';
 import { createAppPage } from './ui/app.js';
-import { createHud } from './ui/hud.js';
 import { VERSION } from './version.js';
 
 const APP_ID = 'coachannouncer';
@@ -56,7 +55,6 @@ function loadSettings(api) {
     volume,
     approachMetres: Math.round(approach),
     voiceYield: YIELD_MODES.includes(yieldMode) ? yieldMode : SETTING_DEFAULTS.voiceYield,
-    hud: api.storage.get('hud', SETTING_DEFAULTS.hud) !== false,
     welcome: api.storage.get('welcome', SETTING_DEFAULTS.welcome) === true,
     realDistance: api.storage.get('realDistance', SETTING_DEFAULTS.realDistance) !== false,
     duckMusic: api.storage.get('duckMusic', SETTING_DEFAULTS.duckMusic) !== false,
@@ -95,7 +93,6 @@ export function activate(raw) {
   const snapshot = () => ({
     ...view,
     auto: settings.auto,
-    hud: settings.hud,
     volume: settings.volume,
     approachMetres: settings.approachMetres,
     voiceYield: settings.voiceYield,
@@ -286,9 +283,6 @@ export function activate(raw) {
         case 'voiceYield':
           if (YIELD_MODES.includes(String(value))) settings.voiceYield = String(value);
           break;
-        case 'hud':
-          settings.hud = value !== false;
-          break;
         case 'welcome':
           settings.welcome = value === true;
           announcer.setWelcome(settings.welcome);
@@ -338,14 +332,6 @@ export function activate(raw) {
     render: createAppPage(api, ctx),
   });
   api.log(`注册应用 ${registered ? '成功' : '跳过'} · launcher=${LAUNCHER}`);
-
-  // HUD 是否显示由 snapshot.hud 决定，所以即使启动时关着也注册，
-  // 用户之后打开设置里的开关即可出现（宿主没有 overlay 的移除接口）。
-  const Hud = createHud(api, ctx);
-  if (Hud) {
-    const ok = api.overlay(APP_ID, Hud, 'hud');
-    api.log(`仪表小条 ${ok ? '已注册' : '不可用'}`);
-  }
 
   return () => {
     api.log('卸载');

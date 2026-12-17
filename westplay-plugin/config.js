@@ -3,7 +3,7 @@
  * 共享常量与公式（单点定义）。
  *
  * 时长表、提前量公式、设置默认值与范围都只在这里写一份；
- * 状态机（announcer.js）、界面（ui/hud.js、ui/app.js）与装配层（main.js）共同引用，
+ * 状态机（announcer.js）、界面（ui/app.js）与装配层（main.js）共同引用，
  * 避免同一公式在多处各写一份后发生漂移。
  */
 
@@ -15,7 +15,6 @@ export const SETTING_DEFAULTS = {
   volume: 0.8,
   approachMetres: 600,
   voiceYield: 'auto',
-  hud: true,
   welcome: false,
   realDistance: true,
   duckMusic: true,
@@ -72,7 +71,7 @@ export function durationOf(kind, form) {
  * 提前多远开始报"即将到站"。
  * 固定 600 m 在不同车速下差别太大：90 km/h 只有 24 秒，30 km/h 有 72 秒（太早）。
  * 有车速就按 25 秒算，再用用户设置封顶（远处不超过它，近处不早于 250 m）。
- * 状态机（announcer.js）与 HUD 变色（ui/hud.js）必须共用这一份公式。
+ * 状态机（announcer.js）统一使用这一份公式。
  * @param {number | null | undefined} speed 车速（m/s）
  * @param {number} approachMetres 用户设置的提前距离（米）
  */

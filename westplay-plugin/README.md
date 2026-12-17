@@ -1,13 +1,16 @@
-# 客运报站 · WestPlay 车机插件 1.6.3
+# 客运报站 · WestPlay 车机插件 1.6.4
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
 
 适配基准：**[WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision) 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。
 
 - 主屏有「客运报站」应用：看下一站、剩余距离、班次进度，调设置、试听
-- 仪表上有常驻小条：「● 下一站 奥良 · 5.6 km」，进入提前播报距离时圆点转琥珀色
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
+
+## 1.6.4 变化
+
+- 移除「仪表小条」HUD 及设置页对应开关：不再向宿主注册 `api.dashboard.overlay`，删除 `ui/hud.js` 与 HUD 样式；语音播报、主屏应用与其他设置照常。
 
 ## 1.6.3 变化
 
@@ -74,7 +77,7 @@ Release 直接下载的 **`CoachAnnouncer-Setup.exe`** 是单文件版（Node SE
 游戏米数 = distances[routeNext] − distances[下一站节点]
 ```
 
-界面、HUD、剩余时间和到站提前量用的是**真实公里数**（1.5.11 起，与百步 2.1.8 同一口径）：
+界面、剩余时间和到站提前量用的是**真实公里数**（1.5.11 起，与百步 2.1.8 同一口径）：
 地图几何沿路线到下一站的实际米数，由 `realdistance.js` 计算，优先级如下：
 
 1. **路线折线**：宿主地图 `routeShown`（与 `state.route` 同一条线）上，车当前位置 `locate(telemetry.x, telemetry.z)`
@@ -90,7 +93,7 @@ Release 直接下载的 **`CoachAnnouncer-Setup.exe`** 是单文件版（Node SE
 `readTrip` 返回的 `metres` 是真实米数，原始游戏米数留在 `gameMetres`，来源在 `metresSource`
 （`track` / `scale` / `map` / `default` / `game` / `passed`），行程日志写 `距=…m(来源)`。
 主屏操作栏的「距离：真实 / 距离：游戏」按钮（或设置页「真实米数」开关）可即时切换：
-关闭后 `readTrip` 不注入真实距离，界面、HUD、剩余时间、提前量和播报阈值都改用原始游戏米数；
+关闭后 `readTrip` 不注入真实距离，界面、剩余时间、提前量和播报阈值都改用原始游戏米数；
 切换立即生效并写入 `api.storage`，重启后保持。
 不用站点坐标算距离；站节点坐标只用来在折线上找里程。
 
@@ -240,7 +243,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.6.3`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.6.4`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
@@ -329,7 +332,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
 
 | 文件 | 作用 |
 | --- | --- |
-| `main.js` | 装配：设置、订阅、注册应用/HUD、卸载（只做编排，协议/常量/诊断/兜底分别在下面几个模块） |
+| `main.js` | 装配：设置、订阅、注册应用、卸载（只做编排，协议/常量/诊断/兜底分别在下面几个模块） |
 | `adapter.js` | **唯一允许出现 `api.*` 的文件**，含版本守卫与降级 |
 | `config.js` | 共享常量与公式单点：时长表 `CLIP_MS`/`CORE_MS`/`BRIEF_MS`、`durationOf`、提前量 `reachOf`、设置默认值与范围 |
 | `coop.js` | 百步协作协议 v1 单点：键名 `wp-voice-busy`/`wp-coach-until`、版本、新鲜度；写端 `createShare()`（`begin`/`end` 令牌配对、`clear`） |
@@ -349,7 +352,6 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
 | `tools/register.mjs` | 幂等登记：检查插件目录并把 id 补回 `plugins.json` |
 | `test/patch.test.mjs` | 补丁脚本自测：幂等 / 还原 / 锚点冲突拒写 |
 | `ui/app.js` | 主屏应用页（纯 DOM，绝对定位防黑屏；单栏版式，含路线轨与三格统计；滑块范围/默认值来自 `config.js`） |
-| `ui/hud.js` | 仪表小条（React 组件工厂）：状态点 + 下一站 + 距离三段，进度只进 `aria-label`，过门槛转琥珀（`reachOf` 来自 `config.js`） |
 | `styles.css` | 全部 `.ca-` 前缀；应用页满幅（`left:var(--content-left)` / `right:var(--edge)`），单栏 ≤1080×560 居中，小屏两档降级 |
 | `types/westplay-plugin.d.ts` | 宿主接口声明（按实机原码） |
 | `version.js` | 生成文件：导出版本号，唯一来源是 `plugin.json`（由 `tools/version.mjs` 生成） |
@@ -382,7 +384,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
                               ▼
                      main.js speak：coop.js begin/end 占麦 + audio.js playSequence
                               │
-                ui/app.js、ui/hud.js 只读 ctx.snapshot / subscribe，不反向驱动播报
+                ui/app.js 只读 ctx.snapshot / subscribe，不反向驱动播报
 
 百步协作：coop.js（键名/版本/新鲜度/写端） ⇄ baibu.js（读端 + 预测降级）
 共享单点：config.js（时长表、reachOf、设置默认值与夹取范围）
@@ -408,7 +410,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
 | 声音 | 音量 | 滑块，右侧实时显示 `80%`（`input` 事件即写设置） |
 | 声音 | 与百步语音 | 下拉：自动（路口让路）/ 只在百步静音时播 / 不让路 |
 | 播报 | 提前播报距离 | 滑块，右侧 `600 m` / `1.2 km`；说明在下 |
-| 显示 | 仪表小条 / 新单欢迎语 | 开关（`checkbox` 画成 46×26 开关，整行可点） |
+| 显示 | 新单欢迎语 | 开关（`checkbox` 画成 46×26 开关，整行可点） |
 | 显示 | 真实米数 | 开关（与主屏「距离：真实 / 游戏」按钮同一设置） |
 
 存在宿主 `api.storage`（`westplay.plugins.coachannouncer.*`）：
@@ -419,7 +421,6 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
 | `volume` | `0.8` | 本插件音量 |
 | `approachMetres` | `600` | 提前播报距离 |
 | `voiceYield` | `auto` | `auto / always / never` |
-| `hud` | `true` | 仪表小条 |
 | `welcome` | `false` | 新单欢迎语 |
 | `realDistance` | `true` | 真实米数；`false` 时距离/剩余时间/提前量改用游戏原始米数 |
 | `diag` | `false` | 调试：为 `true` 时每单都打完整诊断字段；默认只在本次启动第一单打一次（摘要每单都有） |

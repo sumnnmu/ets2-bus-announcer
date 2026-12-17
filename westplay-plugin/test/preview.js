@@ -45,7 +45,6 @@ const state = {
   volume: 0.8,
   approachMetres: 600,
   voiceYield: 'auto',
-  hud: true,
   welcome: false,
   realDistance: true,
   auto: true,

@@ -5,7 +5,7 @@
  * 两条距离：
  *   游戏米数 = distances[routeNext] − distances[下一站节点]（节点到终点的剩余米数，已含地图比例）
  *   真实米数 = 地图几何沿路线到下一站的长度（realdistance.js 注入；拿不到时退回游戏米数）
- * 对外 `metres` 是真实米数，界面/HUD/剩余时间/到站提前量都按它走；
+ * 对外 `metres` 是真实米数，界面/剩余时间/到站提前量都按它走；
  * 原始游戏米数留在 `gameMetres`，日志里用 `metresSource` 标出来源。
  *
  * 站名只认 schedule.stages[currentStage]：

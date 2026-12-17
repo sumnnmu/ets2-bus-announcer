@@ -327,10 +327,6 @@ export function createAppPage(api, ctx) {
 
       group('显示');
 
-      const hud = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
-      hud.type = 'checkbox';
-      switchRow('仪表小条', hud, '关掉后仪表上不再显示，播报照常');
-
       const welcome = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
       welcome.type = 'checkbox';
       switchRow('新单欢迎语', welcome, '接单后先播一段欢迎，默认关闭');
@@ -485,7 +481,6 @@ export function createAppPage(api, ctx) {
         approach.value = String(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
         approachValue.textContent = formatMetres(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
         yieldMode.value = snap.voiceYield ?? SETTING_DEFAULTS.voiceYield;
-        hud.checked = snap.hud !== false;
         welcome.checked = snap.welcome === true;
         realDistance.checked = real;
       };
@@ -507,7 +502,6 @@ export function createAppPage(api, ctx) {
       // 用 input 不用 change：拖动过程中数值和播报阈值就跟着走，松手不用再确认。
       approach.addEventListener('input', () => ctx.setSetting('approachMetres', Number(approach.value)));
       yieldMode.addEventListener('change', () => ctx.setSetting('voiceYield', yieldMode.value));
-      hud.addEventListener('change', () => ctx.setSetting('hud', hud.checked));
       welcome.addEventListener('change', () => ctx.setSetting('welcome', welcome.checked));
       realDistance.addEventListener('change', () => ctx.setSetting('realDistance', realDistance.checked));
 

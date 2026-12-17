@@ -113,26 +113,6 @@ export function adapt(raw) {
     }
   };
 
-  /**
-   * 仪表 HUD。宿主把组件渲染进仪表板，外面有错误边界；没有返回值（卸载由宿主按 owner 清）。
-   * @param {string} appId
-   * @param {unknown} component
-   * @param {'hud'|string} [position]
-   */
-  const overlay = (appId, component, position = 'hud') => {
-    if (!compatible || typeof api.dashboard?.overlay !== 'function') {
-      log('dashboard.overlay 不可用，跳过 HUD');
-      return false;
-    }
-    try {
-      api.dashboard.overlay(appId, component, position);
-      return true;
-    } catch (error) {
-      log(`dashboard.overlay 失败：${error instanceof Error ? error.message : String(error)}`);
-      return false;
-    }
-  };
-
   /** 宿主地图状态（routeShown / data.scale）；地图页没开过时宿主返回 null。 */
   const mapCurrent = () => {
     try {
@@ -267,14 +247,6 @@ export function adapt(raw) {
     },
   };
 
-  const React = (() => {
-    try {
-      return api.ui?.React ?? null;
-    } catch {
-      return null;
-    }
-  })();
-
   /** 启动时打一次，确认宿主到底给了什么。 */
   const probe = () => ({
     version,
@@ -282,11 +254,9 @@ export function adapt(raw) {
     apiKeys: keysOf(api),
     uiKeys: keysOf(api.ui),
     stateKeys: keysOf(api.state),
-    hasReact: !!React,
     hasStorage: typeof api.storage?.get === 'function',
     hasInterval: typeof api.lifecycle?.interval === 'function',
     hasCab: typeof api.audio?.cab === 'function',
-    hasOverlay: typeof api.dashboard?.overlay === 'function',
     hasPlaces: typeof api.places?.nearby === 'function',
   });
 
@@ -297,7 +267,6 @@ export function adapt(raw) {
     asset,
     interval,
     registerApp,
-    overlay,
     mapCurrent,
     cabinStore,
     live,
@@ -306,7 +275,6 @@ export function adapt(raw) {
     storage,
     // 地图数据（places 列表、fromLngLat）：站名兜底要用。宿主没给就 undefined，调用方都做了保护。
     map: api.map,
-    React,
     probe,
   };
 }

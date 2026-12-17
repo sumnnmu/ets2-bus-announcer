@@ -190,8 +190,7 @@ export function createAnnouncer(options) {
   }
 
   /**
-   * 提前多远开始报"即将到站"。公式单点在 config.js 的 reachOf，
-   * HUD 变色也调用同一个函数，保证"圆点转琥珀"与实际播报时机一致。
+   * 提前多远开始报"即将到站"。公式单点在 config.js 的 reachOf。
    * @param {NonNullable<ReturnType<import('./trip.js').readTrip>>} trip
    */
   function reachOf(trip) {
