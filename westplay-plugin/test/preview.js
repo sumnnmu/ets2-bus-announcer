@@ -47,6 +47,7 @@ const state = {
   voiceYield: 'auto',
   hud: true,
   welcome: false,
+  realDistance: true,
   auto: true,
 };
 
@@ -58,6 +59,7 @@ const ctx = {
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   toggleAuto() { state.auto = !state.auto; emit(); },
   setSetting(key, value) { state[key] = value; emit(); },
+  toggleRealDistance() { state.realDistance = !state.realDistance; emit(); },
   preview() { console.log('preview'); },
   chime() {},
   baibuLabel: () => '默认开',

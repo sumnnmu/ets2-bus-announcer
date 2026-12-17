@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.5.17
+# 客运报站 · WestPlay 车机插件 1.6.1
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
 
@@ -8,6 +8,19 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 仪表上有常驻小条：「● 下一站 奥良 · 5.6 km」，进入提前播报距离时圆点转琥珀色
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
+
+## 1.6.1 变化
+
+- **真实米数不再依赖打开百步/地图页**：宿主有 `api.map` 但地图页未打开时先用默认比例 19 回退，行驶后切换实测比例，打开宿主地图页后再升级为精确折线里程。
+
+## 1.6.0 变化
+
+- **单文件安装器**：`CoachAnnouncer-Setup.exe`（Node SEA）内嵌插件运行时文件与安装/补丁逻辑，免 Node.js；替换成插件自己的图标（不再是 Node 的绿色六边形）；同一个 exe 支持 `CoachAnnouncer-Setup.exe patch --restore` 等补丁子命令。
+- **真实米数切换**：主屏新增「距离：真实 / 游戏」按钮，设置页「显示」新增「真实米数」开关，持久化为 `realDistance`；关闭后界面、HUD、剩余时间、提前量和播报阈值改用游戏原始米数。
+- **架构收口**（阶段一）：抽出 `config.js`（时长表/`reachOf`/设置默认值与范围）、`coop.js`（协作键名/协议/写端令牌）、`diag.js`（行程诊断）；站名兜底缓存并入 `places.js`；`main.js` 只留装配。
+- **工程化**（阶段二）：`tsc --noEmit`（strict `checkJs`）接入 CI；版本号以 `plugin.json` 为唯一来源、`version.js` 由 `npm run version:sync` 生成；诊断字段默认只本次启动第一单打一次（`diag=true` 每单打印）；CI 增加 Windows 打包与 exe 冒烟。
+- **诊断增强**：新增 `站表值` 一行，打印 `route.coachStops` / `coach.coachStops` / `route.activeEnd` / `coach.activeEnd` / `routeStops` 的实际值。
+- **阶段三落地**：`npm test` 增加音频覆盖校验（坐标表 223 城全部有站名音频、文件名在白名单内）。中间站站名仍待实机多站数据确认后再做。
 
 ## 界面
 
@@ -20,7 +33,7 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ●════════○────────────────◇     ← 路线轨：起点→下一站 这段填绿，中间站只画刻度
 阿尔赫西拉斯   法鲁      终点
 [当前速度][本段][语音协作]        ← 三格统计，永远贴底
-[暂停播报][试听这一段][提示音]
+[暂停播报][试听这一段][提示音][距离：真实]
 ```
 
 - 配色是中性深灰 + 单一草绿（取自设计稿取色）：底 `#1f1f1f`、卡片 `#292929`、描边 `#3f3f3f`、字 `#ffffff`、次要 `#b1b1b1`、强调 `#97c459`；全部集中在 `.ca-app` 的 `--ca-*` 变量里，换主题只改那一组
@@ -32,6 +45,9 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
+Release 包根目录的 **`CoachAnnouncer-Setup.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup.exe patch --restore` 等补丁子命令。
+源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）。
 也可以手工放置：
 
 ```
@@ -56,11 +72,18 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 1. **路线折线**：宿主地图 `routeShown`（与 `state.route` 同一条线）上，车当前位置 `locate(telemetry.x, telemetry.z)`
    到下一站节点 `alongOf(node.position)` 的差值——天然按区域，最准；
 2. **行驶实测比例**：拿不到折线时，用导航剩余米数的减少量 ÷ 车实际移动的几何米数（≥40 m 采样，EMA）除回；
-3. **地图清单 `data.scale`**：还没开动、没有实测比例时；
-4. **宿主原始 `distances`**：宿主完全没有地图时保留旧行为，不做猜测。
+3. **地图清单 `data.scale`**：地图页开过、能读到清单时；
+   **地图页还没开过但宿主持有 `api.map`** 时先用默认比例 19（与百步同一口径），
+   不再要求先打开百步/地图页才能看到真实米数；
+4. **宿主完全没有地图**（连 `api.map` 都没有）：保留旧行为，不做猜测。
+
+打开百步或宿主地图页后会从"默认/实测比例"升级为精确的路线折线里程（启动日志里 `真实公里 轨迹 …`）。
 
 `readTrip` 返回的 `metres` 是真实米数，原始游戏米数留在 `gameMetres`，来源在 `metresSource`
 （`track` / `scale` / `map` / `default` / `game` / `passed`），行程日志写 `距=…m(来源)`。
+主屏操作栏的「距离：真实 / 距离：游戏」按钮（或设置页「真实米数」开关）可即时切换：
+关闭后 `readTrip` 不注入真实距离，界面、HUD、剩余时间、提前量和播报阈值都改用原始游戏米数；
+切换立即生效并写入 `api.storage`，重启后保持。
 不用站点坐标算距离；站节点坐标只用来在折线上找里程。
 
 站表优先级：`route.coachStops` → `coach.coachStops` → `routeStops` → `activeEnd` → 路线末端。
@@ -179,6 +202,7 @@ get busy() { return playing || queue.length > 0; }
   日志：`让位：百步开口，播报暂挂` / `让位结束，接着播`。
 
 - 任一键 `v !== 1` 或 `at` 超过 1500 ms → 当作没有信号，退回预测。**新旧组合只降级、不误判。**
+  键名、协议版本与写端配对单点在 `coop.js`（读端在 `baibu.js`），改协议两边一起看。
 - 百步补丁**每秒心跳续写一次** `wp-voice-busy`。只在状态变化时写，两句之间信号会在 1.5 s 后过期，
   报站这边就会退回预测去猜（实机 19:36 日志里那句 `百步协作 信号中断 · 退回预测` 就是这个）。
 - 反向礼貌延后：报站在说话时，百步只把 `priority >= 2` 的提示（lane / place / info / alert）
@@ -188,10 +212,14 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\patch-baibu.cmd            # 打补丁
+.\CoachAnnouncer-Setup.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
+
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe patch`、`CoachAnnouncer-Setup.exe patch --dry`、`CoachAnnouncer-Setup.exe patch --restore`、
+`CoachAnnouncer-Setup.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
@@ -204,7 +232,7 @@ get busy() { return playing || queue.length > 0; }
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.5.17`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.6.1`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
@@ -293,26 +321,70 @@ get busy() { return playing || queue.length > 0; }
 
 | 文件 | 作用 |
 | --- | --- |
-| `main.js` | 装配：设置、订阅、注册应用/HUD、卸载 |
+| `main.js` | 装配：设置、订阅、注册应用/HUD、卸载（只做编排，协议/常量/诊断/兜底分别在下面几个模块） |
 | `adapter.js` | **唯一允许出现 `api.*` 的文件**，含版本守卫与降级 |
+| `config.js` | 共享常量与公式单点：时长表 `CLIP_MS`/`CORE_MS`/`BRIEF_MS`、`durationOf`、提前量 `reachOf`、设置默认值与范围 |
+| `coop.js` | 百步协作协议 v1 单点：键名 `wp-voice-busy`/`wp-coach-until`、版本、新鲜度；写端 `createShare()`（`begin`/`end` 令牌配对、`clear`） |
+| `diag.js` | 行程诊断日志：只随行程变化打一次字段/站表/地图兜底诊断，不参与播报判定 |
 | `trip.js` | 纯数据：`readTrip`、站表、站名、`tokenSlug` |
 | `realdistance.js` | 真实公里数：路线折线 `routeShown` 轨迹、实测/地图比例回退 |
-| `places.js` | 站名兜底（显示名）：地图 places 按终点坐标找最近城市的中文名 |
+| `places.js` | 站名兜底：地图 `places` 中文显示名；`createStopFallback` 合并坐标表/地图查名的行程级缓存，写回 `trip.slug`/`trip.name` |
 | `cities.js` / `cities-data.js` | 站名兜底（音频 slug）：基线坐标表 223 城，按游戏坐标最近邻 |
-| `announcer.js` | 纯状态机：事件、去重、间隔、让路、有效期、长度分级、到站优先 |
+| `announcer.js` | 纯状态机：事件、去重、间隔、让路、有效期、长度分级、到站优先（时长表与 `reachOf` 引用 `config.js`） |
 | `audio.js` | 片段探活、顺序播放、duck、淡出打断 |
-| `baibu.js` | 读百步设置与仪表数据；`fact()` 优先读协作信号，读不到才退回预测 |
-| `tools/patch-baibu.mjs` | 百步语音协作补丁：幂等、备份、`--restore`、锚点不唯一即拒写 |
-| `tools/install.mjs` | 一键安装：自动定位 WestPlay、复制/更新插件、登记 `plugins.json`、检测到百步时自动打补丁 |
+| `baibu.js` | 读百步设置与仪表数据；`fact()` 优先读协作信号，读不到才退回预测；键名常量来自 `coop.js` |
+| `tools/patch-baibu.mjs` | 百步语音协作补丁 CLI（调用 `patch-lib.mjs`）：幂等、备份、`--restore`、锚点不唯一即拒写 |
+| `tools/install.mjs` | 一键安装：自动定位 WestPlay、复制/更新插件、登记 `plugins.json`、检测到百步时自动打补丁；SEA exe 模式下从内嵌 assets 提取插件并支持 `patch` 子命令 |
+| `tools/patch-lib.mjs` | 百步语音协作补丁核心逻辑（`runPatch`，安装器与 CLI 共用，返回退出码不调用 `process.exit`） |
+| `tools/build-exe.mjs` | 打包单文件 `build/CoachAnnouncer-Setup.exe`：esbuild 打 CJS 包、生成 Node SEA blob（内嵌插件文件）、注入 node.exe 副本 |
+| `tools/sea-inject.mjs` | 纯 Node 实现的 Windows PE 资源注入（postject 等价）：写入 `RCDATA/NODE_SEA_BLOB`、翻转 SEA fuse、重算校验和 |
 | `tools/register.mjs` | 幂等登记：检查插件目录并把 id 补回 `plugins.json` |
 | `test/patch.test.mjs` | 补丁脚本自测：幂等 / 还原 / 锚点冲突拒写 |
-| `ui/app.js` | 主屏应用页（纯 DOM，绝对定位防黑屏；单栏版式，含路线轨与三格统计） |
-| `ui/hud.js` | 仪表小条（React 组件工厂）：状态点 + 下一站 + 距离三段，进度只进 `aria-label`，过门槛转琥珀 |
+| `ui/app.js` | 主屏应用页（纯 DOM，绝对定位防黑屏；单栏版式，含路线轨与三格统计；滑块范围/默认值来自 `config.js`） |
+| `ui/hud.js` | 仪表小条（React 组件工厂）：状态点 + 下一站 + 距离三段，进度只进 `aria-label`，过门槛转琥珀（`reachOf` 来自 `config.js`） |
 | `styles.css` | 全部 `.ca-` 前缀；应用页满幅（`left:var(--content-left)` / `right:var(--edge)`），单栏 ≤1080×560 居中，小屏两档降级 |
 | `types/westplay-plugin.d.ts` | 宿主接口声明（按实机原码） |
-| `test/*.mjs` | 纯逻辑用例 + 假宿主冒烟 |
+| `version.js` | 生成文件：导出版本号，唯一来源是 `plugin.json`（由 `tools/version.mjs` 生成） |
+| `tools/version.mjs` | 版本同步/校验：`--write` 生成 `version.js`、`--check` 校验一致性（CI/测试用） |
+| `test/*.mjs` | 纯逻辑用例 + 假宿主冒烟 + 版本/类型检查 |
 
-`package.json` 只为 Node 跑测试（`"type": "module"`），宿主不读它。
+`package.json` 只为 Node 跑检查与测试（`"type": "module"` + `typescript` devDependency），宿主不读它。
+
+### 阶段二/三的工程约定
+
+- 类型检查：`jsconfig.json` 开启 `strict` + `checkJs`，新增/改模块要补 JSDoc 类型；CI 会跑 `npm run typecheck`。
+- 版本号：只改 `plugin.json` 的 `version`，再跑 `npm run version:sync` 更新生成的 `version.js`；
+  不要手改 `version.js`，也不要在 `main.js` 里再写死构建号。
+- 诊断日志：新加的日志若只在排查时有用，放进 `diag.js`（受 `verbose` 控制）；长期运行不应每 tick/每单刷屏。
+- 音频覆盖：`test/model.test.mjs` 会校验坐标表里每个城市都有 `audio/stations/<slug>.ogg` 且文件名在白名单内；
+  新增城市要同步补站点坐标（`tools/build-cities.mjs`）与音频文件。
+
+### 架构与数据流（改代码前先看这里）
+
+```
+宿主 api ──adapter.js──> main.js（唯一装配点）
+                              │
+  api.state.live ──watchLive(250ms)──> trip.js readTrip(state, realDistance)
+                              │            ├─ realdistance.js：真实米数（折线/实测/scale）
+                              │            ├─ places.js createStopFallback：站名兜底（坐标表 + 地图）
+                              │            └─ diag.js：行程诊断日志
+                              ▼
+                        announcer.js（纯状态机：事件/去重/让路/分级/到站优先）
+                              │ speak(kind, name)
+                              ▼
+                     main.js speak：coop.js begin/end 占麦 + audio.js playSequence
+                              │
+                ui/app.js、ui/hud.js 只读 ctx.snapshot / subscribe，不反向驱动播报
+
+百步协作：coop.js（键名/版本/新鲜度/写端） ⇄ baibu.js（读端 + 预测降级）
+共享单点：config.js（时长表、reachOf、设置默认值与夹取范围）
+```
+
+改代码时的约定：
+- 只有 `adapter.js` 碰 `api.*`；新宿主能力在 adapter 里包一层降级。
+- 时长/提前量/设置范围改 `config.js`，不要在状态机或界面里再抄一份。
+- 协作键名、协议版本、写端配对只改 `coop.js`；百步补丁脚本里的常量是另一侧契约，改协议要同步 `tools/patch-baibu.mjs` 与补丁版本标记。
+- 状态机（`announcer.js`）保持纯逻辑、可注入 `now`/`speak`/`shouldYield`，优先用 `test/model.test.mjs` 覆盖边界；装配层行为由 `test/host.test.mjs` 假宿主冒烟兜底。
 
 `audio/parts/arrive.before.ogg`（0.97 s，"各位旅客。"）与 `arrive.after.ogg`（3.85 s，"到了，请带好随身物品，从后门依次下车。"）
 自 1.5.9 起是本地零样本克隆的成品（CosyVoice2-0.5B，参考 `welcome.after` / `finish.after` 原声；48 kHz mono Opus 48 kbps，响度对齐原片段）。
@@ -329,6 +401,7 @@ get busy() { return playing || queue.length > 0; }
 | 声音 | 与百步语音 | 下拉：自动（路口让路）/ 只在百步静音时播 / 不让路 |
 | 播报 | 提前播报距离 | 滑块，右侧 `600 m` / `1.2 km`；说明在下 |
 | 显示 | 仪表小条 / 新单欢迎语 | 开关（`checkbox` 画成 46×26 开关，整行可点） |
+| 显示 | 真实米数 | 开关（与主屏「距离：真实 / 游戏」按钮同一设置） |
 
 存在宿主 `api.storage`（`westplay.plugins.coachannouncer.*`）：
 
@@ -340,16 +413,30 @@ get busy() { return playing || queue.length > 0; }
 | `voiceYield` | `auto` | `auto / always / never` |
 | `hud` | `true` | 仪表小条 |
 | `welcome` | `false` | 新单欢迎语 |
+| `realDistance` | `true` | 真实米数；`false` 时距离/剩余时间/提前量改用游戏原始米数 |
+| `diag` | `false` | 调试：为 `true` 时每单都打完整诊断字段；默认只在本次启动第一单打一次（摘要每单都有） |
 
 ## 验证
 
 ```bash
 cd westplay-plugin
-node test/model.test.mjs
-node test/host.test.mjs
+npm install          # 安装 TypeScript + esbuild（devDependency，仅检查/打包用）
+npm run typecheck    # tsc -p jsconfig.json --noEmit（strict checkJs）
+npm test             # 版本一致性检查 + model / host / patch 三套测试
+npm run build:exe    # 构建单文件安装器 build/CoachAnnouncer-Setup.exe（免 Node 运行）
 ```
 
-实机看 `Documents\WestPlay\logs\app.log`（不是 plugin.log）：
+`npm test` 会先跑 `node tools/version.mjs --check`：版本号以 `plugin.json` 为唯一真值，
+`version.js` 由 `npm run version:sync` 从它生成，`main.js` 的 `BUILD` 只从 `version.js` 引入。
+发版时 CI 还会校验 git tag 必须等于 `v<plugin.json version>`。
+
+实机看 `Documents\WestPlay\logs\app.log`（不是 plugin.log）。
+
+日志分级：每个行程只打一行摘要（`行程 route=… 站=… 距=…`），完整的字段诊断
+（`站表字段` / `站表值` / `名字字段` / `顶层字段` / `候选` / `地图诊断` / `cabin 字段`）
+默认只在本次启动的第一单打一次，避免长时间跑车日志随行程数膨胀；
+`站表值` 会打印 `route.coachStops` / `coach.coachStops` / `route.activeEnd` / `coach.activeEnd` / `routeStops` 的实际值（截断 420 字符）。
+需要每单都排查时把宿主设置键 `diag` 设为 `true`（`westplay.plugins.coachannouncer.diag`）。
 
 ```
 cabin: [plugin:coachannouncer] 启动 · version=1 compatible=true
@@ -382,6 +469,20 @@ cabin: [plugin:coachannouncer] 播报 next · 站=olhao(奥良) · 距=5600m · 
   参考原播音（豆包语音模型"小智"音色）说完整句"到了，请带好随身物品，从后门依次下车。"。克隆只在制作时跑，
   运行时不加载模型、不联网；克隆声与原始录音的音色相似度（CAM++ 余弦）0.87，原始片段彼此为 0.91–0.95。
   再换词只需改 `D:\tts-work\jobs*.json` 重跑 `batch.py` + `process.py`，替换两个 ogg 并同步 `CLIP_MS.arrive`。
+
+## 后续演进（阶段三已落地与待条件项）
+
+已落地：
+- **音频覆盖自动守护**：坐标表 223 个城市目前都有对应 `audio/stations/<slug>.ogg`（另有 175 个非基线站名音频），
+  `npm test` 会在缺音频或文件名越出白名单时失败；以后跟进新地图/新城市时按上面的测试提示补音频即可。
+- **工程化**：类型检查、版本号单一来源、诊断日志分级、CI/发布门禁已接入（见「验证」与「架构与数据流」）。
+
+待条件成熟再做（不猜数据、不提前造抽象）：
+- **中间站站名**：`schedule.stages` 只给本段终点名，三站以上线路的中间站目前仍按规则显示/播报或回落坐标兜底。
+  要区分“本段中间站”需要先用实机多站班次数据确认 `schedule.stages` 与 `route.coachStops` 的对应关系，
+  确认后再扩展 `trip.js` 的站名解析并补测试；在此之前不改站名判定，避免把终点名错报给中途站。
+- **宿主正式插件间语音接口**：WestPlay 若开放正式的插件协作 API，优先在 `coop.js`（写端/键名）与 `baibu.js`（读端）迁移，
+  localStorage 握手保留为降级兜底，不改动 `announcer.js` 与 `audio.js`。
 
 ## 卸载
 

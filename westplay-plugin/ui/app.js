@@ -11,6 +11,16 @@
  * 挂载后打容器/根元素 rect 日志，黑屏时能立刻区分"容器 0 高"和"内容没画"。
  */
 
+import {
+  APPROACH_MIN,
+  APPROACH_MAX,
+  APPROACH_STEP,
+  VOLUME_MIN,
+  VOLUME_MAX,
+  YIELD_MODES,
+  SETTING_DEFAULTS,
+} from '../config.js';
+
 /** @param {Document} doc @param {string} tag @param {string} [className] @param {string} [text] */
 function el(doc, tag, className, text) {
   const node = doc.createElement(tag);
@@ -19,8 +29,11 @@ function el(doc, tag, className, text) {
   return node;
 }
 
-/** 站名按字数分档字号：短名放到最大，长名自动收一档，避免折成两行孤字。
- *  <5 字满号，5–6 字收一档，7–9 字再收，10 字以上最小档。 */
+/**
+ * 站名按字数分档字号：短名放到最大，长名自动收一档，避免折成两行孤字。
+ * <5 字满号，5–6 字收一档，7–9 字再收，10 字以上最小档。
+ * @param {string} name
+ */
 function stationClass(name) {
   const length = [...String(name || '')].length;
   if (length >= 10) return 'ca-station tiny';
@@ -58,6 +71,7 @@ function makeBusMark(doc) {
 }
 
 /** 让路原因 → 司机看得懂的三个状态，不显示 baibu-turn 这类内部词。 */
+/** @type {Record<string, string>} */
 const YIELD_LABEL = {
   'baibu-turn': '让路中',
   'baibu-change': '让路中',
@@ -79,6 +93,7 @@ function yieldLabel(snap) {
 }
 
 /** 拆成数值和单位两段，单位在界面里降一级字号。 */
+/** @param {number | null | undefined} metres */
 function formatDistance(metres) {
   if (metres === null || metres === undefined || !Number.isFinite(metres)) {
     return { value: '—', unit: '' };
@@ -89,6 +104,7 @@ function formatDistance(metres) {
 }
 
 /** 设置里的小距离：小于 1 km 用米，超过就换成公里。 */
+/** @param {number | null | undefined} metres */
 function formatMetres(metres) {
   const value = Number(metres);
   if (!Number.isFinite(value)) return '—';
@@ -96,6 +112,7 @@ function formatMetres(metres) {
 }
 
 /** 剩余时间。速度来自游戏 telemetry（m/s），低于 2 m/s 不估算，免得停车时显示几小时。 */
+/** @param {number} metres @param {number} speed */
 function formatEta(metres, speed) {
   if (!Number.isFinite(metres) || !Number.isFinite(speed) || speed < 2) return '';
   const seconds = metres / speed;
@@ -116,9 +133,11 @@ function formatEta(metres, speed) {
  *   setSetting: (key: string, value: any) => void,
  *   preview: () => void,
  *   chime: () => void,
+ *   toggleRealDistance: () => void,
  *   baibuLabel: () => string,
  *   baibuRoad: () => string | null,
  *   baibuRunning: () => boolean,
+ *   build?: string,
  * }} ctx
  */
 export function createAppPage(api, ctx) {
@@ -202,13 +221,16 @@ export function createAppPage(api, ctx) {
 
       // ---- 操作 ----
       const actions = el(doc, 'div', 'ca-actions');
-      const toggle = el(doc, 'button', 'ca-btn primary', '暂停播报');
+      const toggle = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn primary', '暂停播报'));
       toggle.setAttribute('type', 'button');
-      const test = el(doc, 'button', 'ca-btn ghost', '试听这一段');
+      const test = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn ghost', '试听这一段'));
       test.setAttribute('type', 'button');
-      const chime = el(doc, 'button', 'ca-btn ghost', '提示音');
+      const chime = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn ghost', '提示音'));
       chime.setAttribute('type', 'button');
-      actions.append(toggle, test, chime);
+      const distMode = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn ghost', '距离：真实'));
+      distMode.setAttribute('type', 'button');
+      distMode.setAttribute('aria-pressed', 'true');
+      actions.append(toggle, test, chime, distMode);
 
       body.append(hero, stats, actions);
       root.appendChild(body);
@@ -229,6 +251,7 @@ export function createAppPage(api, ctx) {
       settingsInner.appendChild(settingsHead);
 
       /** 分组标题：声音 / 播报 / 显示。同组的项挨在一起，不再被 auto-fit 拆到两列。 */
+      /** @param {string} title */
       const group = (title) => {
         settingsInner.appendChild(el(doc, 'h3', 'ca-group-title', title));
       };
@@ -271,18 +294,20 @@ export function createAppPage(api, ctx) {
 
       const volume = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-range'));
       volume.type = 'range';
-      volume.min = '0';
-      volume.max = '100';
+      volume.min = String(VOLUME_MIN * 100);
+      volume.max = String(VOLUME_MAX * 100);
       volume.step = '5';
-      const volumeValue = controlRow('音量', volume, { value: '80%' });
+      const volumeValue = /** @type {HTMLElement} */ (controlRow('音量', volume, { value: '80%' }));
 
+      /** @type {Record<string, string>} */
+      const YIELD_LABELS = {
+        auto: '自动（路口让路）',
+        always: '只在百步静音时播',
+        never: '不让路',
+      };
       const yieldMode = /** @type {HTMLSelectElement} */ (el(doc, 'select', 'ca-select'));
-      for (const [value, label] of [
-        ['auto', '自动（路口让路）'],
-        ['always', '只在百步静音时播'],
-        ['never', '不让路'],
-      ]) {
-        const option = el(doc, 'option', '', label);
+      for (const value of YIELD_MODES) {
+        const option = /** @type {HTMLOptionElement} */ (el(doc, 'option', '', YIELD_LABELS[value] ?? value));
         option.value = value;
         yieldMode.appendChild(option);
       }
@@ -292,13 +317,13 @@ export function createAppPage(api, ctx) {
 
       const approach = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-range'));
       approach.type = 'range';
-      approach.min = '300';
-      approach.max = '1500';
-      approach.step = '50';
-      const approachValue = controlRow('提前播报距离', approach, {
+      approach.min = String(APPROACH_MIN);
+      approach.max = String(APPROACH_MAX);
+      approach.step = String(APPROACH_STEP);
+      const approachValue = /** @type {HTMLElement} */ (controlRow('提前播报距离', approach, {
         value: '600 m',
         hint: '进入该距离时播「即将到站」',
-      });
+      }));
 
       group('显示');
 
@@ -309,6 +334,10 @@ export function createAppPage(api, ctx) {
       const welcome = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
       welcome.type = 'checkbox';
       switchRow('新单欢迎语', welcome, '接单后先播一段欢迎，默认关闭');
+
+      const realDistance = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
+      realDistance.type = 'checkbox';
+      switchRow('真实米数', realDistance, '关闭后距离、剩余时间和提前量改用游戏原始米数');
 
       root.appendChild(settings);
 
@@ -379,6 +408,9 @@ export function createAppPage(api, ctx) {
         toggle.classList.remove('ghost');
         test.disabled = !snap.active;
         chime.disabled = !snap.active;
+        const real = snap.realDistance !== false;
+        distMode.textContent = real ? '距离：真实' : '距离：游戏';
+        distMode.setAttribute('aria-pressed', real ? 'true' : 'false');
 
         const count = Math.max(1, Number(snap.stopCount) || 1);
         const index = Math.max(0, Number(snap.stopIndex) || 0);
@@ -448,13 +480,14 @@ export function createAppPage(api, ctx) {
 
         paintTrack(snap);
 
-        volume.value = String(Math.round((snap.volume ?? 0.8) * 100));
-        volumeValue.textContent = `${Math.round((snap.volume ?? 0.8) * 100)}%`;
-        approach.value = String(snap.approachMetres ?? 600);
-        approachValue.textContent = formatMetres(snap.approachMetres ?? 600);
-        yieldMode.value = snap.voiceYield ?? 'auto';
+        volume.value = String(Math.round((snap.volume ?? SETTING_DEFAULTS.volume) * 100));
+        volumeValue.textContent = `${Math.round((snap.volume ?? SETTING_DEFAULTS.volume) * 100)}%`;
+        approach.value = String(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
+        approachValue.textContent = formatMetres(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
+        yieldMode.value = snap.voiceYield ?? SETTING_DEFAULTS.voiceYield;
         hud.checked = snap.hud !== false;
         welcome.checked = snap.welcome === true;
+        realDistance.checked = real;
       };
 
       /** 设置面板展示。 */
@@ -469,12 +502,14 @@ export function createAppPage(api, ctx) {
       toggle.addEventListener('click', () => ctx.toggleAuto());
       test.addEventListener('click', () => ctx.preview());
       chime.addEventListener('click', () => ctx.chime());
+      distMode.addEventListener('click', () => ctx.toggleRealDistance());
       volume.addEventListener('input', () => ctx.setSetting('volume', Number(volume.value) / 100));
       // 用 input 不用 change：拖动过程中数值和播报阈值就跟着走，松手不用再确认。
       approach.addEventListener('input', () => ctx.setSetting('approachMetres', Number(approach.value)));
       yieldMode.addEventListener('change', () => ctx.setSetting('voiceYield', yieldMode.value));
       hud.addEventListener('change', () => ctx.setSetting('hud', hud.checked));
       welcome.addEventListener('change', () => ctx.setSetting('welcome', welcome.checked));
+      realDistance.addEventListener('change', () => ctx.setSetting('realDistance', realDistance.checked));
 
       container.appendChild(root);
       paint(ctx.snapshot());
@@ -486,6 +521,7 @@ export function createAppPage(api, ctx) {
         const rect = root.getBoundingClientRect?.();
         const view = doc.defaultView;
         const style = view?.getComputedStyle?.(root);
+        /** @param {{left?: number, top?: number} | undefined} value */
         const at = (value) => `${Math.round(value?.left ?? 0)},${Math.round(value?.top ?? 0)}`;
         api.log(
           `挂载 容器=${container.tagName ?? '?'}.${container.className || '-'} ${Math.round(box?.width ?? 0)}x${Math.round(

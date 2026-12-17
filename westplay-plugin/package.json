@@ -3,6 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/model.test.mjs && node test/host.test.mjs && node test/patch.test.mjs"
+    "version:sync": "node tools/version.mjs --write",
+    "version:check": "node tools/version.mjs --check",
+    "typecheck": "tsc -p jsconfig.json --noEmit",
+    "test": "node tools/version.mjs --check && node test/model.test.mjs && node test/host.test.mjs && node test/patch.test.mjs",
+    "check": "npm run version:check && npm run typecheck && npm test",
+    "build:exe": "node tools/build-exe.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "esbuild": "^0.28.2"
   }
 }

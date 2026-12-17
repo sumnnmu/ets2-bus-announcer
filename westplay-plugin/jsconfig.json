@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["main.js", "adapter.js", "trip.js", "realdistance.js", "announcer.js", "audio.js", "baibu.js", "ui/**/*.js", "types/**/*.d.ts"]
+  "include": ["main.js", "adapter.js", "config.js", "coop.js", "diag.js", "version.js", "trip.js", "realdistance.js", "announcer.js", "audio.js", "baibu.js", "places.js", "cities.js", "ui/**/*.js", "types/**/*.d.ts"]
 }

@@ -1,11 +1,10 @@
 @echo off
-chcp 65001 >nul 2>nul
 setlocal
-title 客运报站 · 一键安装
+title CoachAnnouncer Installer
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [错误] 没找到 node.exe。请先安装 Node.js（https://nodejs.org/）后重试。
+  echo [ERROR] node.exe not found. Please install Node.js from https://nodejs.org/ and try again.
   pause
   exit /b 1
 )
@@ -15,9 +14,9 @@ node "%~dp0westplay-plugin\tools\install.mjs" %*
 
 if errorlevel 1 (
   echo.
-  echo 安装未完成，请按上面的提示处理。
-  echo 需要 WestPlay CN Vision：https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest
-  echo 自动找不到 WestPlay 时，用：install.cmd --dir "D:\你的\WestPlay"
+  echo Installation did not finish. Read the message above.
+  echo Requires WestPlay CN Vision: https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest
+  echo If WestPlay is not found automatically, run: install.cmd --dir "D:\path\to\WestPlay"
 )
 
 echo.

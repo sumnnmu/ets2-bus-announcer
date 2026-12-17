@@ -12,6 +12,8 @@
  * 只在「有客运任务 + 自动播报开 + 用户没关 HUD」时出现，pointer-events:none。
  */
 
+import { reachOf as reachFor, SETTING_DEFAULTS } from '../config.js';
+
 /** @param {number | null | undefined} metres */
 function formatDistance(metres) {
   if (metres === null || metres === undefined || !Number.isFinite(metres)) return '—';
@@ -20,16 +22,13 @@ function formatDistance(metres) {
 }
 
 /**
- * 提前播报阈值，与 announcer.js 的 reachOf 保持同一公式：
+ * 提前播报阈值，直接复用 config.js 的 reachOf 公式（状态机与 HUD 共用同一份）：
  * 有时速（≥2 m/s）时按 25 秒车程，用户设置封顶、250 m 托底；否则用设置距离。
  * 这样 HUD 变色和实际播报「即将到站」的时机一致。
  * @param {any} snap
  */
 function reachOf(snap) {
-  const approach = snap.approachMetres ?? 600;
-  const speed = snap.speed;
-  if (!Number.isFinite(speed) || speed < 2) return approach;
-  return Math.max(250, Math.min(approach, speed * 25));
+  return reachFor(snap.speed, snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
 }
 
 /**

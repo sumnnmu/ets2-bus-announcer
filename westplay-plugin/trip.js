@@ -14,7 +14,10 @@
  * 拿不到就返回空 slug、界面显示"第 N 站"，绝不猜。
  */
 
-/** SCS 城市 token 与文件名同一套规则：去变音符号、小写、非字母数字转下划线。 */
+/**
+ * SCS 城市 token 与文件名同一套规则：去变音符号、小写、非字母数字转下划线。
+ * @param {unknown} name
+ */
 export function slugify(name) {
   return String(name ?? '')
     .normalize('NFD')
@@ -155,7 +158,7 @@ export function routeKeyOf(route) {
  * 这一腿。不在客运任务里返回 null；暂停时仍返回 trip（paused=true），
  * 让界面能区分"没接单"和"游戏暂停"。
  * @param {any} state
- * @param {{metres?: (state: any, info: {next: number, stop: number, gameMetres: number, passed: boolean}) => number | null, source?: () => string}} [real]
+ * @param {{metres?: (state: any, info: {next: number, stop: number, gameMetres: number, passed: boolean}) => number | null, source?: () => string} | null} [real]
  */
 export function readTrip(state, real) {
   const route = state?.route;

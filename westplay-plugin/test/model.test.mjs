@@ -1,5 +1,8 @@
 // 纯逻辑用例：数据层 / 状态机 / 百步协作 / 片段编排。不依赖 DOM，也不依赖宿主。
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readTrip, tokenSlug, slugify, stageOf } from '../trip.js';
 import { createRealDistance, createTrack, sameRoute } from '../realdistance.js';
 import { createAnnouncer } from '../announcer.js';
@@ -7,6 +10,10 @@ import { createBaibu } from '../baibu.js';
 import { createCities } from '../cities.js';
 import { sequenceFor } from '../audio.js';
 import { createPlaceNames, safePlacesUrl } from '../places.js';
+import { reachOf, durationOf, CLIP_MS, CORE_MS, BRIEF_MS, SETTING_DEFAULTS } from '../config.js';
+import { createShare, UNTIL_KEY, COOP_PROTO } from '../coop.js';
+import { createTripDiag } from '../diag.js';
+import { CITIES } from '../cities-data.js';
 
 const SETTINGS = 'westplay.plugins.baibu.settings';
 const FEED = 'baibu-cluster';
@@ -58,6 +65,8 @@ assert.equal(slugify('A Coruña'), 'a_coruna');
 const trip = readTrip(makeState());
 assert.ok(trip, '正常客运单应读出 trip');
 assert.equal(trip.metres, 3800, '5000 − 1200');
+assert.equal(trip.metresSource, 'game', '关闭真实米数（无 real 注入）时退回游戏原始米数');
+assert.equal(readTrip(makeState(), null)?.metres, 3800, '切换按钮关闭真实米数时同样走 game 米数');
 assert.equal(trip.stopNode, 2);
 assert.equal(trip.stopIndex, 0);
 assert.equal(trip.stopCount, 2);
@@ -1212,6 +1221,13 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   assert.equal(bareTrip.metres, 3800);
   assert.equal(bareTrip.metresSource, 'game');
 
+  // 宿主持有 api.map，但地图页还没打开过（current() 为 null）：
+  // 先用默认比例 19 回退，不再要求必须打开百步/地图页后才能看到真实米数
+  const unopened = createRealDistance({ getMap: () => null, hasMap: () => true });
+  const unopenedTrip = readTrip(makeState(), unopened);
+  assert.equal(unopenedTrip.metres, 200, '3800 ÷ 19');
+  assert.equal(unopenedTrip.metresSource, 'default', '地图页未开过时走默认比例');
+
   // 轨迹查询本身：沿线定位与节点里程
   const track = createTrack([[[0, 0], [100, 0]], [[100, 0], [300, 100]]]);
   assert.ok(Math.abs(track.length - (100 + Math.hypot(200, 100))) < 1e-6);
@@ -1599,4 +1615,120 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   now += 1000;
   a.tick({ ...base, metres: 200 });
   assert.deepEqual(events, ['next', 'approaching'], '真实播报结束后才继续');
+}
+
+{
+  // 共享公式与时长表单点（config.js）：状态机与 HUD 必须同一口径
+  assert.equal(reachOf(0, 600), 600, '停车时退回设置距离');
+  assert.equal(reachOf(10, 600), 250, '低速按 25 秒算，但不低于 250 m');
+  assert.equal(reachOf(20, 600), 500, '20 m/s × 25 s = 500 m');
+  assert.equal(reachOf(40, 600), 600, '高速由用户设置封顶');
+  assert.equal(reachOf(undefined, 800), 800, '无速度信息用设置距离');
+  assert.equal(durationOf('next', 'full'), CLIP_MS.next);
+  assert.equal(durationOf('next', 'core'), CORE_MS.next);
+  assert.equal(durationOf('next', 'name'), BRIEF_MS);
+  assert.equal(SETTING_DEFAULTS.approachMetres, 600);
+}
+
+{
+  // 协作写端（coop.js）：令牌配对，被顶掉的旧 finally 不能抹掉新一条的 until
+  const store = new Map();
+  const share = createShare({
+    set: (key, value) => store.set(key, value),
+    remove: (key) => store.delete(key),
+    now: () => 1000,
+  });
+  const first = share.begin(1800, 'next', 'full');
+  const w1 = JSON.parse(store.get(UNTIL_KEY));
+  assert.equal(w1.v, COOP_PROTO);
+  assert.equal(w1.until, 2800);
+  assert.equal(w1.kind, 'next');
+  assert.equal(w1.form, 'full');
+
+  const second = share.begin(5750, 'arrive', 'full');
+  assert.equal(share.end(first, 'next', 'full'), false, '旧令牌不能清零新一条');
+  assert.equal(JSON.parse(store.get(UNTIL_KEY)).kind, 'arrive', '新一条的 until 仍在');
+  assert.equal(share.end(second, 'arrive', 'full'), true);
+  const w3 = JSON.parse(store.get(UNTIL_KEY));
+  assert.equal(w3.until, 0, '最新一条收口时清零');
+  assert.equal(w3.form, 'full');
+
+  const stale = share.begin(1000, 'next', 'full');
+  share.clear();
+  assert.equal(store.has(UNTIL_KEY), false, 'clear 撤掉牌子');
+  assert.equal(share.end(stale, 'next', 'full'), false, 'clear 后旧令牌的落定不能再写回');
+  assert.equal(store.has(UNTIL_KEY), false);
+}
+
+{
+  // 诊断日志分级：摘要每单都打；完整字段 dump 默认本次启动只打第一单，verbose 时每单都打
+  const logs = [];
+  const state = {
+    route: { nodes: [], coachStops: [2, 3], activeEnd: null },
+    schedule: { stages: [] },
+    coach: { coachStops: [2, 3] },
+    routeStops: [],
+  };
+  const baseTrip = {
+    routeId: 'r1',
+    stopCount: 1,
+    stageCount: 1,
+    stageIndex: 0,
+    routeKey: 'k1',
+    stopsSource: 'route.coachStops',
+    slug: 'olhao',
+    name: '奥良',
+    metres: 120,
+    metresSource: 'game',
+    fallback: false,
+    stopNode: 0,
+  };
+  const diag = createTripDiag({ log: (line) => logs.push(line), mapCurrent: () => null });
+  diag(state, baseTrip);
+  assert.ok(logs.some((line) => line.includes('行程 route=r1')), '每单都有行程摘要');
+  assert.ok(logs.some((line) => line.includes('站表字段')), '第一单打完整字段诊断');
+  assert.ok(
+    logs.some(
+      (line) =>
+        line.includes('站表值') &&
+        line.includes('route.coachStops=[2,3]') &&
+        line.includes('coach.coachStops=[2,3]') &&
+        line.includes('route.activeEnd=null'),
+    ),
+    '诊断要打印 coachStops / activeEnd 的实际值',
+  );
+  logs.length = 0;
+  diag(state, { ...baseTrip, routeId: 'r2', routeKey: 'k2' });
+  assert.ok(logs.some((line) => line.includes('行程 route=r2')), '后续行程仍有摘要');
+  assert.ok(!logs.some((line) => line.includes('站表字段')), '默认不重复打完整诊断，避免日志随行程增长');
+
+  const verboseLogs = [];
+  const verboseDiag = createTripDiag({
+    log: (line) => verboseLogs.push(line),
+    mapCurrent: () => null,
+    verbose: true,
+  });
+  verboseDiag(state, baseTrip);
+  verboseDiag(state, { ...baseTrip, routeId: 'r2', routeKey: 'k2' });
+  assert.equal(verboseLogs.filter((line) => line.includes('站表字段')).length, 2, 'verbose 时每单都打完整诊断');
+
+  const endLogs = [];
+  const endDiag = createTripDiag({ log: (line) => endLogs.push(line), mapCurrent: () => null });
+  endDiag(state, baseTrip);
+  endLogs.length = 0;
+  endDiag(state, null);
+  assert.deepEqual(endLogs, ['行程结束'], '行程结束时收口');
+}
+
+{
+  // 音频覆盖：坐标表里的每个城市都必须有站名音频；文件名必须进入资源白名单
+  const stationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../audio/stations');
+  const files = readdirSync(stationsDir)
+    .filter((name) => name.endsWith('.ogg'))
+    .map((name) => name.slice(0, -4));
+  const fileSet = new Set(files);
+  const missing = CITIES.map(([slug]) => slug).filter((slug) => !fileSet.has(slug));
+  assert.deepEqual(missing, [], `坐标表城市缺少站名音频：${missing.join(', ')}`);
+  const unsafe = files.filter((slug) => !/^[a-z0-9_-]+$/.test(slug));
+  assert.deepEqual(unsafe, [], '站名音频文件名不得含白名单之外的字符');
 }

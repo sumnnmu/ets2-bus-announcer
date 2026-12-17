@@ -16,18 +16,10 @@
  * 跨过 40 / 14 / 4 这三个门槛的那一刻，就是它张嘴的那一刻。
  */
 
+import { BUSY_KEY, UNTIL_KEY, BUSY_FRESH_MS, COOP_PROTO } from './coop.js';
+
 const SETTINGS_KEY = 'westplay.plugins.baibu.settings';
 const FEED_KEY = 'baibu-cluster';
-/**
- * 协作协议 v1（见 PLAN-VoiceLock-v1.md）。
- * 百步补丁把 player.busy（playing || queue.length）写进 BUSY_KEY——这是**事实**，不是预测。
- * 我们反过来把"正在播报到什么时候"写进 wp-coach-until，供补丁礼貌延后。
- */
-const PROTO = 1;
-const BUSY_KEY = 'wp-voice-busy';
-const UNTIL_KEY = 'wp-coach-until';
-/** 信号超过这么久没更新就当作没有：补丁未生效，或百步已经停了。 */
-const BUSY_FRESH_MS = 1500;
 /** 百步仪表数据几秒写一次；超过这个时间就认为不新鲜。 */
 const FRESH_MS = 2500;
 /** 车速未知时退回距离判定：这个距离内认为它可能在报路口。 */
@@ -66,6 +58,7 @@ export function createBaibu(options = {}) {
   let holdUntil = 0;
   let holdReason = '';
   /** 上一次采样到的"到路口还剩几秒"，用来判跨门槛。 */
+  /** @type {number | null} */
   let lastSeconds = null;
   /** 上一次采样的路口 + 转向；换路口就重算，避免拿旧值比出假跨门。 */
   let lastKey = '';
@@ -139,7 +132,7 @@ export function createBaibu(options = {}) {
    * 这是本方案的关键：它由 westplay-lane-voice.js 的 `player.busy`（`playing || queue.length`）
    * 直接得来，是事实而不是预测。读不到（没打补丁、百步已停、协议版本不符）就返回 null，
    * 调用方自动退回下面的预测路径——这是升级后的降级通道，功能不会坏。
-   * @returns {{busy: boolean, queued: number, at: number} | null}
+   * @returns {{busy: boolean, playing: boolean | null, queued: number, at: number} | null}
    */
   function fact() {
     // 不走 json() 的原文缓存：这个键每秒都被心跳重写，缓存只会增加一次比较，
@@ -158,7 +151,7 @@ export function createBaibu(options = {}) {
     } catch {
       return null;
     }
-    if (!saved || saved.v !== PROTO) return null;
+    if (!saved || saved.v !== COOP_PROTO) return null;
     const at = Number(saved.at);
     if (!Number.isFinite(at) || now() - at > BUSY_FRESH_MS) return null;
     return {
@@ -204,6 +197,7 @@ export function createBaibu(options = {}) {
   function speaking() {
     const t = now();
     /** 它下一句还有多久开口（ms）；数据不够就是 null。 */
+    /** @type {number | null} */
     let nextIn = null;
 
     /** @param {string} reason */
@@ -381,6 +375,6 @@ export function createBaibu(options = {}) {
     running,
     active,
     detected,
-    keys: { PROTO, BUSY_KEY, UNTIL_KEY, BUSY_FRESH_MS },
+    keys: { PROTO: COOP_PROTO, BUSY_KEY, UNTIL_KEY, BUSY_FRESH_MS },
   };
 }

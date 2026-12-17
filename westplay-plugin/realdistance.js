@@ -7,8 +7,9 @@
  *   1. 优先：宿主地图画出的路线折线 `routeShown`（span 点集的原始米数，天然按区域）。
  *      车当前位置沿折线 `locate`，下一站节点沿折线 `alongOf`，两者差值 = 真实剩余米数。
  *   2. 拿不到折线时：行驶中实测的比例（导航剩余米数的减少量 ÷ 车实际移动的几何米数）。
- *   3. 还没有实测比例：地图数据的 `scale`。
- *   4. 都没有（宿主没给地图）：保留宿主原始 `distances`（旧行为），不做猜测。
+ *   3. 还没有实测比例：地图数据的 `scale`（地图页开过时）；地图页还没开过但宿主持有 `api.map`
+ *      时先用默认比例 19（与百步同一口径），避免"要打开百步/地图页后才是真实米数"。
+ *   4. 宿主完全没有地图（连 `api.map` 都没有）：保留宿主原始 `distances`（旧行为），不做猜测。
  *
  * 只影响距离/剩余时间/到站阈值；站表、站名、班次、去重逻辑都不动。
  */
@@ -137,11 +138,21 @@ export function createTrack(spans) {
 
   return {
     length,
-    /** 车当前位置在路线上的里程（米）；偏离路线超过 limit 返回 null。 */
+    /**
+     * 车当前位置在路线上的里程（米）；偏离路线超过 limit 返回 null。
+     * @param {number} x
+     * @param {number} z
+     * @param {number} [limit]
+     */
     locate(x, z, limit = LOCATE_LIMIT_M) {
       return nearest(x, z, limit)?.at ?? null;
     },
-    /** 路线上的某个点（节点坐标）对应的里程（米）；离路线超过 limit 返回 null。 */
+    /**
+     * 路线上的某个点（节点坐标）对应的里程（米）；离路线超过 limit 返回 null。
+     * @param {number} x
+     * @param {number} z
+     * @param {number} [limit]
+     */
     alongOf(x, z, limit = ALONG_LIMIT_M) {
       return nearest(x, z, limit)?.at ?? null;
     },
@@ -162,11 +173,13 @@ function pointOf(position) {
 /**
  * @param {{
  *   getMap?: () => any,
+ *   hasMap?: () => boolean,
  *   log?: (message: string) => void,
  * }} [options]
  */
 export function createRealDistance(options = {}) {
   const getMap = options.getMap ?? (() => null);
+  const hasMap = options.hasMap ?? (() => false);
   const log = options.log ?? (() => {});
 
   /** @type {{length: number, locate: (x: number, z: number, limit?: number) => number | null, alongOf: (x: number, z: number, limit?: number) => number | null} | null} */
@@ -240,15 +253,25 @@ export function createRealDistance(options = {}) {
     }
   }
 
-  /** 回退比例：实测 → 地图清单 scale → 19（仅当宿主地图可用）；宿主没地图返回 null。 */
+  /**
+   * 回退比例：实测 → 地图清单 scale → 默认 19（仅当宿主持有 api.map；地图页没开过也先用它）→ null。
+   */
   function scaleInfo() {
     if (Number.isFinite(scale) && scale > SCALE_MIN && scale < SCALE_MAX) {
       return { value: scale, source: 'scale' };
     }
     const map = mapNow();
-    if (!map) return null;
     const mapScale = finite(Number(map?.data?.scale));
     if (mapScale !== null && mapScale > SCALE_MIN) return { value: mapScale, source: 'map' };
+    let available = !!map;
+    if (!available) {
+      try {
+        available = !!hasMap();
+      } catch {
+        available = false;
+      }
+    }
+    if (!available) return null;
     return { value: DEFAULT_SCALE, source: 'default' };
   }
 

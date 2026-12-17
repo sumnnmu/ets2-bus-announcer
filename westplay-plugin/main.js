@@ -10,61 +10,56 @@
  */
 
 import { adapt, safeJson } from './adapter.js';
-import { readTrip, tripKeyOf, slugify } from './trip.js';
+import { readTrip } from './trip.js';
 import { createRealDistance } from './realdistance.js';
-import { createPlaceNames } from './places.js';
+import { createPlaceNames, createStopFallback } from './places.js';
 import { createCities } from './cities.js';
-import { createAnnouncer, CLIP_MS, CORE_MS, BRIEF_MS } from './announcer.js';
+import { createAnnouncer } from './announcer.js';
+import {
+  durationOf,
+  clamp,
+  SETTING_DEFAULTS,
+  APPROACH_MIN,
+  APPROACH_MAX,
+  VOLUME_MIN,
+  VOLUME_MAX,
+  YIELD_MODES,
+} from './config.js';
+import { createShare } from './coop.js';
+import { createTripDiag } from './diag.js';
 import { createAudio } from './audio.js';
 import { createBaibu } from './baibu.js';
 import { createAppPage } from './ui/app.js';
 import { createHud } from './ui/hud.js';
+import { VERSION } from './version.js';
 
 const APP_ID = 'coachannouncer';
 const APP_NAME = '客运报站';
 const LAUNCHER = 12;
-/** 界面右上角会显示这个号；实机没变就说明还跑着旧包。 */
-const BUILD = '1.5.17';
+/** 界面右上角会显示这个号；实机没变就说明还跑着旧包。单点在 plugin.json → version.js。 */
+const BUILD = VERSION;
 
-/**
- * 协作协议 v1 的另一半：把自己的"正在说话"写给百步补丁看。
- * 补丁读到 until 在未来时，会把 lane/place/info/alert 这几类提示推后最多 2 秒；
- * 转向指令（priority 0/1）永远不推后——导航不能迟到。
- */
-const UNTIL_KEY = 'wp-coach-until';
-const PROTO = 1;
 /** 提示音 chime.ogg 实测约 0.59 s，占麦按 0.8 s 计（含淡出余量）。 */
 const CHIME_MS = 800;
 
-/** @param {number} value @param {number} min @param {number} max */
-function clamp(value, min, max) {
-  if (!Number.isFinite(value)) return min;
-  return Math.max(min, Math.min(max, value));
-}
-
-/**
- * 一条播报的真实占麦时长（ms），来源是 audio/ 里片段的实测：
- *   before + 站名(0.62) + after + 两处 110 ms 间隙。
- * 决策要用它判断"我们能不能在它下一次开口前说完"。
- * 精简版只播站名，约 0.7 秒。
- */
-/** finish.after 实测 10.4 秒：这是那句客套/提醒。 */
-
 /** @param {ReturnType<typeof adapt>} api */
 function loadSettings(api) {
-  const rawVolume = Number(api.storage.get('volume', 0.8));
-  const volume = Number.isFinite(rawVolume) ? clamp(rawVolume, 0, 1) : 0.8;
-  const rawApproach = Number(api.storage.get('approachMetres', 600));
-  const approach = Number.isFinite(rawApproach) ? clamp(rawApproach, 300, 1500) : 600;
-  const yieldMode = String(api.storage.get('voiceYield', 'auto'));
+  const rawVolume = Number(api.storage.get('volume', SETTING_DEFAULTS.volume));
+  const volume = Number.isFinite(rawVolume) ? clamp(rawVolume, VOLUME_MIN, VOLUME_MAX) : SETTING_DEFAULTS.volume;
+  const rawApproach = Number(api.storage.get('approachMetres', SETTING_DEFAULTS.approachMetres));
+  const approach = Number.isFinite(rawApproach)
+    ? clamp(rawApproach, APPROACH_MIN, APPROACH_MAX)
+    : SETTING_DEFAULTS.approachMetres;
+  const yieldMode = String(api.storage.get('voiceYield', SETTING_DEFAULTS.voiceYield));
   return {
-    auto: api.storage.get('auto', true) !== false,
+    auto: api.storage.get('auto', SETTING_DEFAULTS.auto) !== false,
     volume,
     approachMetres: Math.round(approach),
-    voiceYield: ['auto', 'always', 'never'].includes(yieldMode) ? yieldMode : 'auto',
-    hud: api.storage.get('hud', true) !== false,
-    welcome: api.storage.get('welcome', false) === true,
-    duckMusic: api.storage.get('duckMusic', true) !== false,
+    voiceYield: YIELD_MODES.includes(yieldMode) ? yieldMode : SETTING_DEFAULTS.voiceYield,
+    hud: api.storage.get('hud', SETTING_DEFAULTS.hud) !== false,
+    welcome: api.storage.get('welcome', SETTING_DEFAULTS.welcome) === true,
+    realDistance: api.storage.get('realDistance', SETTING_DEFAULTS.realDistance) !== false,
+    duckMusic: api.storage.get('duckMusic', SETTING_DEFAULTS.duckMusic) !== false,
   };
 }
 
@@ -78,7 +73,11 @@ export function activate(raw) {
   api.log(`宿主能力 ${safeJson(api.probe())}`);
 
   const settings = loadSettings(api);
-  const realDistance = createRealDistance({ getMap: api.mapCurrent, log: api.log });
+  const realDistance = createRealDistance({
+    getMap: api.mapCurrent,
+    hasMap: () => !!api.map,
+    log: api.log,
+  });
   const baibu = createBaibu();
   const audio = createAudio(api, {
     log: api.log,
@@ -101,6 +100,7 @@ export function activate(raw) {
     approachMetres: settings.approachMetres,
     voiceYield: settings.voiceYield,
     welcome: settings.welcome,
+    realDistance: settings.realDistance,
   });
 
   const emit = () => {
@@ -122,30 +122,18 @@ export function activate(raw) {
    * @param {boolean} overlap
    */
   const volumeFor = (overlap) => {
-    if (settings.voiceYield === 'never') return clamp(settings.volume, 0, 1);
-    if (overlap) return clamp(settings.volume * 0.5, 0, 1);
-    return clamp(settings.volume, 0, 1);
+    if (settings.voiceYield === 'never') return clamp(settings.volume, VOLUME_MIN, VOLUME_MAX);
+    if (overlap) return clamp(settings.volume * 0.5, VOLUME_MIN, VOLUME_MAX);
+    return clamp(settings.volume, VOLUME_MIN, VOLUME_MAX);
   };
-
-  /** 这条播报按形态大概说多久；与 announcer.durationOf 同源（同一组实测常量）。 */
-  const msFor = (kind, form) =>
-    form === 'name' ? BRIEF_MS : form === 'core' ? (CORE_MS[kind] ?? 0) : (CLIP_MS[kind] ?? 0);
 
   /**
-   * 写"我们正在说到什么时候"。序号是为了防止上一条的 finally 把下一条刚写的 until 抹掉：
-   * 1.1.5 那次"自己的两条互相腰斩"就是同类问题——先写的被后执行的清掉。
+   * 协作协议写端（单点在 coop.js）：把自己的"正在说话"写给百步补丁看。
+   * 补丁读到 until 在未来时，会把 lane/place/info/alert 这几类提示推后最多 2 秒；
+   * 转向指令（priority 0/1）永远不推后——导航不能迟到。
+   * begin/end 用令牌配对，被新一条顶掉时旧 finally 不会抹掉新一条的 until。
    */
-  let shareSeq = 0;
-  const writeUntil = (ms, kind, form) => {
-    try {
-      localStorage.setItem(
-        UNTIL_KEY,
-        JSON.stringify({ v: PROTO, at: Date.now(), until: ms > 0 ? Date.now() + ms : 0, kind, form }),
-      );
-    } catch {
-      /* 写不进去就只是少了礼貌延后，不影响播报 */
-    }
-  };
+  const share = createShare();
 
   /**
    * 协作自检。启动 5 秒后才首次判定——百步要跑一帧 tick 才会写第一次信号，
@@ -217,8 +205,7 @@ export function activate(raw) {
       // 这里只负责编排和音量，不再自己判一遍——两处判断迟早会漂移。
       const verdict = baibu.speaking();
       const parts = audio.sequenceFor(kind, name.slug, { form: name.form });
-      const mine = ++shareSeq;
-      writeUntil(msFor(kind, name.form), kind, name.form);
+      const token = share.begin(durationOf(kind, name.form), kind, name.form);
       try {
         await audio.playSequence(parts, {
           volume: volumeFor(verdict.busy),
@@ -226,8 +213,7 @@ export function activate(raw) {
           shouldPause: () => baibu.speakingNow(),
         });
       } finally {
-        // 只有"最后一条"结束时才清零：被新一条顶掉时，新一条的 until 不能被我们抹掉。
-        if (mine === shareSeq) writeUntil(0, kind, name.form);
+        share.end(token, kind, name.form);
       }
     },
   });
@@ -235,144 +221,30 @@ export function activate(raw) {
   if (!settings.auto) announcer.setEnabled(false);
 
   // 实时状态：host store 有 subscribe 就用推送，没有就 250 ms 轮询（adapter 已兜底）。
-  let diagKey = '';
   const placeNames = createPlaceNames(api, { log: api.log, storage: api.storage });
   /**
    * 坐标 → 城市 slug。这是站名兜底的主路：地图 places 给的是本地化中文（"希洪"），
    * 中文 slugify 之后是空串，对不上 gijon.ogg；而这张表与 route.nodes 同一套坐标。
    */
   const cities = createCities({ maxMetres: 5000 });
-  /** 坐标查名只做一次：同一个终点不重复扫。 */
-  let placeKey = '';
-  /** @type {{slug: string, name: string, metres: number | null} | null} */
-  let placeHit = null;
-  /** 查过且确定没得查了（城市表命中，或地图数据已就绪），避免每 tick 白扫。 */
-  let placeTried = false;
+  const stopFallback = createStopFallback({ cities, placeNames, log: api.log });
+  const diag = createTripDiag({
+    log: api.log,
+    map: api.map,
+    mapCurrent: () => api.map?.current?.(),
+    cabinStore: api.cabinStore,
+    // 完整字段诊断默认只打本次启动第一单；把设置 diag 设为 true 可每单都打（排查用）。
+    verbose: api.storage.get('diag', false) === true,
+  });
   const stopLive = api.watchLive((state) => {
     try {
-      const trip = readTrip(state, realDistance);
+      const trip = readTrip(state, settings.realDistance ? realDistance : null);
       // 每次 tick 都试着预热地图 places：地图数据可能晚几秒才就绪，就绪后只拉一次。
       // 不挂在"站名是否为空"上，否则永远没机会验证它到底能不能拉上。
       placeNames.warm();
-      // 宿主没给站名表（schedule.stages 空）时，用终点坐标兜底。
-      if (trip && !trip.slug) {
-        const pos = state?.route?.nodes?.[trip.stopNode]?.position;
-        // 路线指纹必须进键：routeId 常是空串，只看 routeId|stopNode 会把上一单/上一段的查名结果
-        // 错用到新行程的同站号节点上（地点不同却报旧城市名）。
-        const key = `${trip.routeId}|${trip.routeKey ?? ''}|${trip.stopNode}`;
-        if (key !== placeKey) {
-          placeKey = key;
-          placeHit = null;
-          placeTried = false;
-        }
-        if (!placeHit && !placeTried && Array.isArray(pos) && pos.length >= 2) {
-          // SCS 的 position 可能是 [x, y, z]（y 是高度），也可能已经是 [x, z]。
-          const px = Number(pos[0]);
-          const pz = Number(pos.length >= 3 ? pos[2] : pos[1]);
-          if (Number.isFinite(px) && Number.isFinite(pz)) {
-            // 1) 坐标表：拿到的是音频 slug（gijon），与游戏坐标同源，不看游戏语言
-            const city = cities.nearest(px, pz);
-            // 2) 地图 places：只用来补"给人看的中文名"（希洪）；英文游戏时它也能当 slug 来源
-            const shown = placeNames.nearestCity(px, pz);
-            const slug = city?.slug || slugify(shown);
-            if (slug || shown) {
-              placeHit = { slug: slug || '', name: shown || '', metres: city?.metres ?? null };
-              api.log(
-                `站名兜底 城市=${slug || '(无)'} 显示=${shown || '-'} 距=${
-                  city ? `${city.metres}m` : '-'
-                }（坐标表 ${cities.map} / ${cities.count} 城）`,
-              );
-            }
-            // 城市表命中 → 定案；没命中但有地图数据 → 也算查过（中文名救不了 slug，别每 tick 重扫）
-            if (city || placeNames.ready) placeTried = true;
-          }
-        }
-        if (placeHit) {
-          trip.slug = placeHit.slug;
-          if (placeHit.name) trip.name = placeHit.name;
-          trip.nameSource = 'map';
-        }
-      }
-      if (trip) {
-        const key = tripKeyOf(trip);
-        if (key !== diagKey) {
-          diagKey = key;
-          api.log(
-            `行程 route=${trip.routeId || '-'} 站=${trip.stopCount}(${trip.stopsSource}) 段=${trip.stageIndex + 1}/${
-              trip.stageCount
-            } 站名=${trip.slug || '(无)'}(${trip.name || '-'}) 距=${Math.round(trip.metres)}m(${trip.metresSource})${
-              trip.fallback ? ' fallback' : ''
-            }`,
-          );
-          // 只随行程变化打一次：宿主到底给了哪些可能藏站表的字段。
-          // 这样下次"站=1 兜底"时能一眼分清是数据本来没有，还是我们找错了地方。
-          const route = state?.route ?? {};
-          const stages = state?.schedule?.stages ?? [];
-          const job = state?.job;
-          api.log(
-            `站表字段 route=[${Object.keys(route).join(',')}] coach=[${Object.keys(
-              state?.coach ?? {},
-            ).join(',')}] stages=${Array.isArray(stages) ? stages.length : 0}`,
-          );
-          // 站名为什么是空：schedule.stages 为空时要看 job.destinationCity 有没有值。
-          api.log(
-            `名字字段 job=${job && typeof job === 'object' ? `[${Object.keys(job).join(',')}]` : String(job)} destCity=${
-              job?.destinationCity ?? '(无)'
-            } destCompany=${job?.destinationCompany ?? '(无)'} coachStageCount=${state?.coach?.stageCount ?? '(无)'} schedule=${
-              state?.schedule && typeof state.schedule === 'object' ? `[${Object.keys(state.schedule).join(',')}]` : String(state?.schedule)
-            }`,
-          );
-          // 顶层还有哪些字段，以及 coach 的原值——用来找站名到底藏在哪。
-          api.log(
-            `顶层字段 [${Object.keys(state ?? {}).join(',')}] coach=${JSON.stringify(
-              state?.coach ?? null,
-            ).slice(0, 240)}`,
-          );
-          // schedule 为 null 时，站名只可能藏在 routeStops / offeredLines 里。各打一小段看结构。
-          try {
-            const brief = (v) => {
-              const json = JSON.stringify(v ?? null);
-              return json == null ? 'undefined' : json.slice(0, 420);
-            };
-            api.log(`候选 routeStops=${brief(state?.routeStops)} offeredLines=${brief(state?.offeredLines)}`);
-          } catch {
-            /* 诊断失败不影响播报 */
-          }
-          // 地图兜底为什么没生效：api.map 在不在、places 是什么类型、终点节点长什么样。
-          try {
-            const cur = api.map?.current?.();
-            const node = state?.route?.nodes?.[trip.stopNode];
-            api.log(
-              `地图诊断 hasMap=${!!api.map} mapKeys=${
-                api.map && typeof api.map === 'object' ? `[${Object.keys(api.map).join(',')}]` : String(api.map)
-              } hasCurrent=${typeof api.map?.current === 'function'} currentKeys=${
-                cur && typeof cur === 'object' ? `[${Object.keys(cur).join(',')}]` : String(cur)
-              } dataKeys=${cur?.data && typeof cur.data === 'object' ? `[${Object.keys(cur.data).join(',')}]` : String(cur?.data)} places=${
-                typeof cur?.data?.places
-              } node=${JSON.stringify(node ?? null).slice(0, 180)}`,
-            );
-          } catch (error) {
-            api.log(`地图诊断 失败：${error instanceof Error ? error.message : String(error)}`);
-          }
-          // schedule 会不会放在另一个 store（cabin）里。
-          try {
-            const cs = api.state?.cabin;
-            const cstate = typeof cs?.getState === 'function' ? cs.getState() : cs;
-            if (cstate && typeof cstate === 'object') {
-              api.log(
-                `cabin 字段 [${Object.keys(cstate).join(',')}] schedule=${
-                  cstate.schedule == null ? String(cstate.schedule) : `[${Object.keys(cstate.schedule).join(',')}]`
-                }`,
-              );
-            }
-          } catch {
-            /* 读不到就算了，只是诊断 */
-          }
-        }
-      } else if (diagKey) {
-        diagKey = '';
-        api.log('行程结束');
-      }
+      // 宿主没给站名表（schedule.stages 空）时，用终点坐标兜底（缓存逻辑在 places.js）。
+      stopFallback(state, trip);
+      diag(state, trip);
       announcer.tick(trip);
       checkVoiceBus();
     } catch (error) {
@@ -401,18 +273,18 @@ export function activate(raw) {
           const next = Number(value);
           // 非数值就忽略，不能夹成 0 把音量静默清零。
           if (!Number.isFinite(next)) return;
-          settings.volume = clamp(next, 0, 1);
+          settings.volume = clamp(next, VOLUME_MIN, VOLUME_MAX);
           break;
         }
         case 'approachMetres': {
           const next = Number(value);
           if (!Number.isFinite(next)) return;
-          settings.approachMetres = Math.round(clamp(next, 300, 1500));
+          settings.approachMetres = Math.round(clamp(next, APPROACH_MIN, APPROACH_MAX));
           announcer.setApproach(settings.approachMetres);
           break;
         }
         case 'voiceYield':
-          if (['auto', 'always', 'never'].includes(String(value))) settings.voiceYield = String(value);
+          if (YIELD_MODES.includes(String(value))) settings.voiceYield = String(value);
           break;
         case 'hud':
           settings.hud = value !== false;
@@ -420,6 +292,9 @@ export function activate(raw) {
         case 'welcome':
           settings.welcome = value === true;
           announcer.setWelcome(settings.welcome);
+          break;
+        case 'realDistance':
+          settings.realDistance = value === true;
           break;
         default:
           return;
@@ -433,18 +308,23 @@ export function activate(raw) {
     chime() {
       // 提示音也走同一个出口与占麦登记：自动播报会等它响完，百步补丁也会礼貌延后。
       announcer.manual(CHIME_MS);
-      const mine = ++shareSeq;
-      writeUntil(CHIME_MS, 'chime', 'full');
+      const token = share.begin(CHIME_MS, 'chime', 'full');
       audio
         .playSequence(['audio/chime.ogg'], { volume: volumeFor(false) })
         .catch(() => false)
         .finally(() => {
-          if (mine === shareSeq) writeUntil(0, 'chime', 'full');
+          share.end(token, 'chime', 'full');
         });
     },
     baibuLabel: () => baibu.label(),
     baibuRoad: () => baibu.road(),
     baibuRunning: () => baibu.running(),
+    /** 主屏「距离：真实/游戏」按钮：切换真实米数与原始游戏米数（下一 tick 生效）。 */
+    toggleRealDistance() {
+      settings.realDistance = !settings.realDistance;
+      api.storage.set('realDistance', settings.realDistance);
+      emit();
+    },
     /** 界面角标用：true=事实信号生效，false=补丁未生效走预测，null=还没判定。 */
     voiceBus: () => voiceBus,
     build: BUILD,
@@ -472,12 +352,8 @@ export function activate(raw) {
     stopLive();
     announcer.stop();
     audio.dispose();
-    // 卸载就别再占着"我们在说话"的牌子，否则百步会白等 2 秒。
-    try {
-      localStorage.removeItem(UNTIL_KEY);
-    } catch {
-      /* 已经不可写了 */
-    }
+    // 卸载就别再占着"我们在说话"的牌子，否则百步会白等 2 秒；旧令牌一并作废。
+    share.clear();
     listeners.clear();
   };
 }

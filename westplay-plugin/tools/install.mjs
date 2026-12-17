@@ -14,27 +14,42 @@
  *   node tools/install.mjs --dry-run        只显示计划，不写任何文件
  */
 
-import { readFile, writeFile, readdir, access, stat, cp, rm, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, readdir, access, stat, cp, rm, mkdir, mkdtemp } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
+import { runPatch } from './patch-lib.mjs';
 
 const ID = 'coachannouncer';
-const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const SRC_DIR = path.resolve(SCRIPT_DIR, '..');
-const PATCH_SCRIPT = path.join(SCRIPT_DIR, 'patch-baibu.mjs');
 const MARK = 'ca-voice-lock v4';
 /** 仓库/压缩包里不属于运行时插件的内容，不复制到实机插件目录。 */
-const EXCLUDE_TOP = new Set(['.legacy-0.2.0', 'test', 'types', 'package.json', 'jsconfig.json']);
+const EXCLUDE_TOP = new Set([
+  '.legacy-0.2.0',
+  'test',
+  'types',
+  'package.json',
+  'package-lock.json',
+  'jsconfig.json',
+  'node_modules',
+  'build',
+]);
 
-const argv = process.argv.slice(2);
-const dryRun = argv.includes('--dry-run');
-const noBaibu = argv.includes('--no-baibu');
-const dirArg = argValue('--dir');
-const pluginsArg = argValue('--plugins');
+/** @type {any} */
+let sea = null;
+let IS_SEA = false;
+let SCRIPT_DIR = '';
+let SRC_DIR = '';
+/** @type {string[]} */
+let argv = [];
+let dryRun = false;
+let noBaibu = false;
+/** @type {string | null} */
+let dirArg = null;
+/** @type {string | null} */
+let pluginsArg = null;
 
 class InstallError extends Error {}
 
@@ -231,83 +246,177 @@ async function applyRegistration(plan) {
   await writeFile(plan.file, `${JSON.stringify(plan.next)}\n`, 'utf8');
 }
 
-async function main() {
-  console.log('============================================================');
-  console.log('  客运报站一键安装' + (dryRun ? '（dry-run：只看计划，不写文件）' : ''));
-  console.log('============================================================');
-  console.log('');
-
-  const pluginConfig = JSON.parse(await readFile(path.join(SRC_DIR, 'plugin.json'), 'utf8'));
-  const located = await locate();
-  const pluginsRoot = located.pluginsRoot;
-  const targetDir = path.join(pluginsRoot, ID);
-  console.log(`✓ 找到 WestPlay：${located.root ?? pluginsRoot}（来源：${located.origin}）`);
-
-  // 先校验 plugins.json，避免复制完才发现配置坏了。
-  const regPlan = await planRegistration(pluginsRoot);
-  if (!(await isDir(pluginsRoot)) && !dryRun) await mkdir(pluginsRoot, { recursive: true });
-
-  const sameDir = path.resolve(SRC_DIR).toLowerCase() === path.resolve(targetDir).toLowerCase();
-  if (sameDir) {
-    console.log(`✓ 插件已在目标位置，跳过复制：${targetDir}`);
-  } else {
-    const updating = await isDir(targetDir);
-    if (!dryRun) await copyPlugin(targetDir);
-    console.log(`✓ ${dryRun ? '将' : '已'}${updating ? '覆盖更新' : '复制'}插件 → ${targetDir}`);
+/** 打包 exe（Node SEA）内嵌的插件运行时文件 → 临时目录，供现有复制流程使用。 */
+async function extractSeaAssets() {
+  if (!sea || typeof sea.getAssetKeys !== 'function' || typeof sea.getAsset !== 'function') {
+    throw new InstallError('打包 exe 缺少内嵌插件文件（SEA assets）');
   }
-
-  const checkDir = sameDir || dryRun ? SRC_DIR : targetDir;
-  let stations = 0;
-  try {
-    stations = (await readdir(path.join(checkDir, 'audio', 'stations'))).filter((f) => f.endsWith('.ogg')).length;
-  } catch {
-    /* 不影响安装 */
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'coachannouncer-'));
+  for (const key of sea.getAssetKeys()) {
+    const rel = String(key).replace(/\\/g, '/');
+    // 只接受插件内相对路径，防异常 key 穿越目录
+    if (!rel || rel.startsWith('/') || path.isAbsolute(rel) || rel.split('/').includes('..')) continue;
+    const target = path.join(dir, ...rel.split('/'));
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, Buffer.from(sea.getAsset(key)));
   }
-  console.log(`  版本 ${pluginConfig.version} · 站名音频 ${stations} 条`);
+  return dir;
+}
 
-  if (regPlan.changed && !dryRun) await applyRegistration(regPlan);
-  if (regPlan.changed) {
-    console.log(`✓ ${dryRun ? '将登记' : '已登记'}：${JSON.stringify(regPlan.list)} → ${JSON.stringify(regPlan.next)}`);
-  } else {
-    console.log(`✓ plugins.json 已包含 ${ID}：${JSON.stringify(regPlan.list)}`);
-  }
-
-  const baibuFile = path.join(pluginsRoot, 'baibu', 'westplay-lane-voice.js');
-  if (noBaibu) {
-    console.log('· 已用 --no-baibu 跳过百步语音协作补丁');
-  } else if (!(await exists(baibuFile))) {
-    console.log('· 未检测到百步地图，跳过语音协作补丁（报站可独立使用）');
-  } else if (dryRun) {
-    const text = await readFile(baibuFile, 'utf8');
-    console.log(`· 检测到百步地图：${text.includes(MARK) ? '补丁已打过，将跳过' : '将自动打语音协作补丁'}`);
-  } else {
-    console.log('');
-    console.log('--- 百步地图：语音协作补丁 ---');
-    const res = spawnSync(process.execPath, [PATCH_SCRIPT, '--target', baibuFile], {
-      stdio: 'inherit',
-      windowsHide: true,
+/** 双击 exe 时暂停一下，避免控制台窗口闪退看不到结果。 @param {string} text */
+function waitEnter(text) {
+  return new Promise((resolve) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(text, () => {
+      rl.close();
+      resolve();
     });
-    if (res.status === 0) {
-      console.log('✓ 百步语音协作补丁已就绪');
-    } else {
-      console.warn('! 百步补丁未应用（可能百步版本更新/锚点变化）。安装已完成，报站照常可用；');
-      console.warn('  之后可重跑 patch-baibu.cmd，或忽略。');
+  });
+}
+
+async function main() {
+  try {
+    sea = await import('node:sea');
+    IS_SEA = typeof sea.isSea === 'function' && sea.isSea() === true;
+  } catch {
+    sea = null;
+    IS_SEA = false;
+  }
+  // Node 直接跑脚本：[node, script, ...args]；SEA exe：[exe, exe, ...args]（argv[1] 仍是 exe 自身）。
+  // 两者用户参数都从下标 2 开始。
+  argv = process.argv.slice(2);
+  SCRIPT_DIR = IS_SEA
+    ? path.dirname(process.execPath)
+    : process.argv[1]
+      ? path.dirname(path.resolve(process.argv[1]))
+      : process.cwd();
+  SRC_DIR = path.resolve(SCRIPT_DIR, '..');
+
+  dryRun = argv.includes('--dry-run');
+  noBaibu = argv.includes('--no-baibu');
+  dirArg = argValue('--dir');
+  pluginsArg = argValue('--plugins');
+
+  // 同一个 exe 兼作补丁入口：CoachAnnouncer-Setup.exe patch [--dry|--restore|--target ...]
+  if (argv[0] === 'patch') {
+    const patchArgs = argv.slice(1);
+    if (IS_SEA && !patchArgs.includes('--target')) {
+      try {
+        const located = await locate();
+        patchArgs.push('--target', path.join(located.pluginsRoot, 'baibu', 'westplay-lane-voice.js'));
+      } catch {
+        /* 定位不到就交给 runPatch 报错并提示 */
+      }
     }
+    const code = await runPatch(patchArgs, {
+      baseDir: SCRIPT_DIR,
+      restoreHint: IS_SEA ? 'CoachAnnouncer-Setup.exe patch --restore' : 'node patch-baibu.mjs --restore',
+    });
+    if (IS_SEA && process.stdout.isTTY && argv.length === 1) await waitEnter('按回车键退出...');
+    return code;
   }
 
-  console.log('');
-  if (dryRun) {
-    console.log('dry-run 结束，没有写入任何文件。');
-  } else {
-    console.log('安装完成。请彻底退出 westplay.exe（包括托盘）后重新启动。');
+  let tempSrc = null;
+  try {
+    if (IS_SEA) {
+      tempSrc = await extractSeaAssets();
+      SRC_DIR = tempSrc;
+    }
+
+    console.log('============================================================');
+    console.log('  客运报站一键安装' + (dryRun ? '（dry-run：只看计划，不写文件）' : ''));
+    console.log('============================================================');
+    console.log('');
+
+    const pluginConfig = JSON.parse(await readFile(path.join(SRC_DIR, 'plugin.json'), 'utf8'));
+    const located = await locate();
+    const pluginsRoot = located.pluginsRoot;
+    const targetDir = path.join(pluginsRoot, ID);
+    console.log(`✓ 找到 WestPlay：${located.root ?? pluginsRoot}（来源：${located.origin}）`);
+
+    // 先校验 plugins.json，避免复制完才发现配置坏了。
+    const regPlan = await planRegistration(pluginsRoot);
+    if (!(await isDir(pluginsRoot)) && !dryRun) await mkdir(pluginsRoot, { recursive: true });
+
+    const sameDir = path.resolve(SRC_DIR).toLowerCase() === path.resolve(targetDir).toLowerCase();
+    if (sameDir) {
+      console.log(`✓ 插件已在目标位置，跳过复制：${targetDir}`);
+    } else {
+      const updating = await isDir(targetDir);
+      if (!dryRun) await copyPlugin(targetDir);
+      console.log(`✓ ${dryRun ? '将' : '已'}${updating ? '覆盖更新' : '复制'}插件 → ${targetDir}`);
+    }
+
+    const checkDir = sameDir || dryRun ? SRC_DIR : targetDir;
+    let stations = 0;
+    try {
+      stations = (await readdir(path.join(checkDir, 'audio', 'stations'))).filter((f) => f.endsWith('.ogg')).length;
+    } catch {
+      /* 不影响安装 */
+    }
+    console.log(`  版本 ${pluginConfig.version} · 站名音频 ${stations} 条`);
+
+    if (regPlan.changed && !dryRun) await applyRegistration(regPlan);
+    if (regPlan.changed) {
+      console.log(`✓ ${dryRun ? '将登记' : '已登记'}：${JSON.stringify(regPlan.list)} → ${JSON.stringify(regPlan.next)}`);
+    } else {
+      console.log(`✓ plugins.json 已包含 ${ID}：${JSON.stringify(regPlan.list)}`);
+    }
+
+    const baibuFile = path.join(pluginsRoot, 'baibu', 'westplay-lane-voice.js');
+    if (noBaibu) {
+      console.log('· 已用 --no-baibu 跳过百步语音协作补丁');
+    } else if (!(await exists(baibuFile))) {
+      console.log('· 未检测到百步地图，跳过语音协作补丁（报站可独立使用）');
+    } else if (dryRun) {
+      const text = await readFile(baibuFile, 'utf8');
+      console.log(`· 检测到百步地图：${text.includes(MARK) ? '补丁已打过，将跳过' : '将自动打语音协作补丁'}`);
+    } else {
+      console.log('');
+      console.log('--- 百步地图：语音协作补丁 ---');
+      const code = await runPatch(['--target', baibuFile], {
+        baseDir: SCRIPT_DIR,
+        restoreHint: IS_SEA ? 'CoachAnnouncer-Setup.exe patch --restore' : 'node patch-baibu.mjs --restore',
+      });
+      if (code === 0) {
+        console.log('✓ 百步语音协作补丁已就绪');
+      } else {
+        console.warn('! 百步补丁未应用（可能百步版本更新/锚点变化）。安装已完成，报站照常可用；');
+        console.warn(
+          `  之后可重跑 ${IS_SEA ? 'CoachAnnouncer-Setup.exe patch' : 'patch-baibu.cmd'}，或忽略。`,
+        );
+      }
+    }
+
+    console.log('');
+    if (dryRun) {
+      console.log('dry-run 结束，没有写入任何文件。');
+    } else {
+      console.log('安装完成。请彻底退出 westplay.exe（包括托盘）后重新启动。');
+    }
+    if (IS_SEA && process.stdout.isTTY && argv.length === 0) await waitEnter('按回车键退出...');
+    return 0;
+  } finally {
+    if (tempSrc) {
+      try {
+        await rm(tempSrc, { recursive: true, force: true });
+      } catch {
+        /* 临时目录清理失败不影响安装结果 */
+      }
+    }
   }
 }
 
-main().catch((error) => {
-  if (error instanceof InstallError) {
-    console.error(`[错误] ${error.message}`);
-    process.exit(2);
-  }
-  console.error(error);
-  process.exit(1);
-});
+main().then(
+  (code) => {
+    if (code) process.exit(code);
+  },
+  (error) => {
+    if (error instanceof InstallError) {
+      console.error(`[错误] ${error.message}`);
+      process.exit(2);
+    }
+    console.error(error);
+    process.exit(1);
+  },
+);

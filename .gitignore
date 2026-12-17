@@ -4,3 +4,5 @@
 .workbuddy/
 dist/
 *.log
+node_modules/
+westplay-plugin/build/

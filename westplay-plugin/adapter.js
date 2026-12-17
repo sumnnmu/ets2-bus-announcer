@@ -11,21 +11,27 @@
 
 export const SUPPORTED_VERSION = 1;
 
-/** 安全序列化：循环引用、函数、BigInt 都不会抛。 */
+/**
+ * 安全序列化：循环引用、函数、BigInt 都不会抛。
+ * @param {unknown} value
+ */
 export function safeJson(value) {
   const seen = new WeakSet();
+  /**
+   * @param {string} _key
+   * @param {any} item
+   */
+  const replacer = (_key, item) => {
+    if (typeof item === 'function') return `[fn ${item.name || 'anonymous'}]`;
+    if (typeof item === 'bigint') return String(item);
+    if (typeof item === 'object' && item !== null) {
+      if (seen.has(item)) return '[circular]';
+      seen.add(item);
+    }
+    return item;
+  };
   try {
-    return (
-      JSON.stringify(value, (_key, item) => {
-        if (typeof item === 'function') return `[fn ${item.name || 'anonymous'}]`;
-        if (typeof item === 'bigint') return String(item);
-        if (typeof item === 'object' && item !== null) {
-          if (seen.has(item)) return '[circular]';
-          seen.add(item);
-        }
-        return item;
-      }) ?? String(value)
-    );
+    return JSON.stringify(value, replacer) ?? String(value);
   } catch {
     return String(value);
   }
@@ -59,7 +65,10 @@ export function adapt(raw) {
     console.log('[coach]', text);
   };
 
-  /** 插件目录内的相对路径 → 可 fetch 的 URL（宿主带配对令牌）。 */
+  /**
+   * 插件目录内的相对路径 → 可 fetch 的 URL（宿主带配对令牌）。
+   * @param {string} path
+   */
   const asset = (path) => {
     try {
       return typeof api.asset === 'function' ? String(api.asset(path)) : path;
@@ -86,7 +95,10 @@ export function adapt(raw) {
     return () => clearInterval(timer);
   };
 
-  /** 注册主屏应用。失败不抛，只是不显示。 */
+  /**
+   * 注册主屏应用。失败不抛，只是不显示。
+   * @param {any} app
+   */
   const registerApp = (app) => {
     if (!compatible || typeof api.apps?.register !== 'function') {
       log(`registerApp 跳过（version=${version}）：只播报，不显示界面`);
@@ -129,6 +141,15 @@ export function adapt(raw) {
       log(`读地图状态失败：${String(error)}`);
     }
     return null;
+  };
+
+  /** 宿主另一个 store（cabin）——仅诊断用；没有或读取失败都返回 undefined。 */
+  const cabinStore = () => {
+    try {
+      return api.state?.cabin;
+    } catch {
+      return undefined;
+    }
   };
 
   /** 同步读一次实时状态（zustand 风格 store）。 */
@@ -278,6 +299,7 @@ export function adapt(raw) {
     registerApp,
     overlay,
     mapCurrent,
+    cabinStore,
     live,
     watchLive,
     duck,

@@ -17,7 +17,7 @@
  * tail:false 去掉最后那段客套/提醒（到站时用：要么整段说，要么整段不说，不中途切）。
  * @param {string} kind
  * @param {string} [slug]
- * @param {{brief?: boolean, tail?: boolean}} [options]
+ * @param {{brief?: boolean, tail?: boolean, form?: 'full'|'core'|'name'}} [options]
  */
 export function sequenceFor(kind, slug, options = {}) {
   // form 决定说到哪一步：
@@ -85,7 +85,10 @@ export function createAudio(api, options = {}) {
     api.duck(true);
   }
 
-  /** 插件目录里的相对路径是否真的存在；结果缓存，失败也缓存（缺文件是常态）。 */
+  /**
+   * 插件目录里的相对路径是否真的存在；结果缓存，失败也缓存（缺文件是常态）。
+   * @param {string} path
+   */
   function has(path) {
     if (!exists.has(path)) {
       const url = api.asset(path);
@@ -268,7 +271,8 @@ export function createAudio(api, options = {}) {
       }
       return Promise.resolve();
     }
-    return new Promise((resolve) => {
+    /** @type {Promise<void>} */
+    return new Promise((/** @type {(value?: void) => void} */ resolve) => {
       let level = audio.volume;
       const steps = 4;
       const stepMs = Math.max(16, Math.floor(fadeMs / steps));

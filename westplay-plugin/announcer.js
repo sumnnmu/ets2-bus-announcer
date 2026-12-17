@@ -14,6 +14,19 @@
  */
 
 import { tripKeyOf } from './trip.js';
+import {
+  CLIP_MS,
+  CORE_MS,
+  BRIEF_MS,
+  durationOf as clipDuration,
+  reachOf as reachFor,
+  APPROACH_MIN,
+  APPROACH_MAX,
+  SETTING_DEFAULTS,
+} from './config.js';
+
+/** 兼容旧引用：时长常量单点在 config.js。 */
+export { CLIP_MS, CORE_MS, BRIEF_MS };
 
 /** @typedef {'welcome'|'approaching'|'next'|'terminal_soon'|'arrive'|'finish'} ClipKind */
 
@@ -32,19 +45,9 @@ const WELCOME_MIN_MS = 4800;
 const WELCOME_NAME_WAIT_MS = 2000;
 
 /**
- * 每条播报的实测时长（ms），来自 audio/parts/*.ogg 的 Opus granule。
- * 状态机靠它算"上一条还在播到什么时候"——默认 0 的话这层保护等于没有，
- * 所以内置一份，调用方要用别的时长表再覆盖。
- * arrive（中途到站）= arrive.before 0.97 s + 站名 0.72 s + arrive.after 3.85 s + 两段间隔 ≈ 5.75 s。
- * 1.5.9 起 arrive.before / arrive.after 均为本地零样本音色克隆产物（CosyVoice2-0.5B，
- * 参考 welcome.after / finish.after 原播音，豆包"小智"音色）："各位旅客，[站名]到了，
- * 请带好随身物品，从后门依次下车。"；站名仍用原站名音频。
+ * 每条播报的实测时长（ms）、核心形态时长、只播站名时长与提前量公式
+ * 都单点定义在 config.js（状态机与界面必须共用同一份）。
  */
-export const CLIP_MS = { welcome: 24900, next: 1800, approaching: 9700, terminal_soon: 8900, arrive: 5750, finish: 13100 };
-/** 核心形态（前句 + 站名，去掉尾段）：welcome.before 4.1 + 站名 0.62 + gap。 */
-export const CORE_MS = { welcome: 4800, next: 1500, approaching: 3200, terminal_soon: 4200, arrive: 1900, finish: 2600 };
-/** 只播站名。 */
-export const BRIEF_MS = 700;
 /** 时间富余到"等它说完还能完整播一遍"的余量。 */
 const SLACK_MS = 3000;
 /** 到站时百步正在报"已到达目的地"：等它说完（arrived 3.6 s），最多这么多。 */
@@ -75,6 +78,7 @@ function blankView() {
     fallback: false,
     last: '',
     brief: false,
+    form: '',
     dropped: '',
     yield: '',
     navigationDistance: /** @type {number | null} */ (null),
@@ -85,7 +89,7 @@ function blankView() {
 
   /**
    * @param {{
-   *   speak: (kind: ClipKind, name: {slug: string, name: string, brief?: boolean}) => unknown,
+   *   speak: (kind: ClipKind, name: {slug: string, name: string, brief?: boolean, form: 'full'|'core'|'name'}) => unknown,
    *   shouldYield?: () => {yield: boolean, reason: string, nextIn?: number | null},
    *   durationOf?: (kind: ClipKind, form: 'full'|'core'|'name') => number,
    *   onView?: (view: any) => void,
@@ -102,19 +106,14 @@ export function createAnnouncer(options) {
   const {
     speak,
     shouldYield = () => ({ yield: false, reason: 'off' }),
-    durationOf = (kind, form) =>
-      form === 'name'
-        ? BRIEF_MS
-        : form === 'core'
-          ? (CORE_MS[/** @type {ClipKind} */ (kind)] ?? 0)
-          : (CLIP_MS[/** @type {ClipKind} */ (kind)] ?? 0),
+    durationOf = clipDuration,
     onView = () => {},
     onSilence = () => {},
     log = () => {},
     now = () => Date.now(),
     minGapMs = 1500,
-    approachMetres = 600,
-    welcome = false,
+    approachMetres = SETTING_DEFAULTS.approachMetres,
+    welcome = SETTING_DEFAULTS.welcome,
     yieldWaitMs = YIELD_WAIT_MS,
   } = options;
 
@@ -186,19 +185,17 @@ export function createAnnouncer(options) {
    * @param {NonNullable<ReturnType<import('./trip.js').readTrip>>} trip
    */
   function stoppedNow(trip) {
-    return !Number.isFinite(trip.speed) || trip.speed < 1;
+    const speed = trip.speed;
+    return typeof speed !== 'number' || !Number.isFinite(speed) || speed < 1;
   }
 
   /**
-   * 提前多远开始报"即将到站"。
-   * 固定 600 m 在不同车速下差别太大：90 km/h 只有 24 秒，30 km/h 有 72 秒（太早）。
-   * 有车速就按 25 秒算，再用用户设置封顶（远处不超过它，近处不早于 250 m）。
+   * 提前多远开始报"即将到站"。公式单点在 config.js 的 reachOf，
+   * HUD 变色也调用同一个函数，保证"圆点转琥珀"与实际播报时机一致。
    * @param {NonNullable<ReturnType<import('./trip.js').readTrip>>} trip
    */
   function reachOf(trip) {
-    const speed = trip.speed;
-    if (!Number.isFinite(speed) || speed < 2) return approach;
-    return Math.max(250, Math.min(approach, speed * 25));
+    return reachFor(trip.speed, approach);
   }
 
   /**
@@ -370,7 +367,7 @@ export function createAnnouncer(options) {
    * 到站广播（stopFirst）永远完整。
    * @param {NonNullable<typeof pending>} job
    * @param {boolean} stopFirst
-   * @param {{nextIn?: number}} verdict
+   * @param {{yield: boolean, reason?: string, nextIn?: number | null}} verdict
    */
   function formFor(job, stopFirst, verdict) {
     const full = durationOf(job.kind, 'full');
@@ -707,8 +704,8 @@ export function createAnnouncer(options) {
     },
     /** @param {number} metres */
     setApproach(metres) {
-      // 与 main.js 设置范围（300–1500）保持一致，避免两处夹取范围漂移。
-      if (Number.isFinite(metres)) approach = Math.max(300, Math.min(1500, Math.round(metres)));
+      // 范围单点在 config.js，避免与 main.js 设置夹取范围漂移。
+      if (Number.isFinite(metres)) approach = Math.max(APPROACH_MIN, Math.min(APPROACH_MAX, Math.round(metres)));
     },
     /** @param {boolean} value */
     setWelcome(value) {

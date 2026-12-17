@@ -17,6 +17,8 @@
  * 这是兜底，不是主路：主路永远是 `schedule.stages[].targetName`。
  */
 
+import { slugify } from './trip.js';
+
 const STORAGE_KEY = 'placeNames';
 
 /**
@@ -52,14 +54,15 @@ export function safePlacesUrl(raw, base) {
  * @param {{map?: any}} api
  * @param {{
  *   log?: (message: string) => void,
- *   fetch?: (...args: any[]) => Promise<any>,
+ *   fetch?: (url: string) => Promise<any>,
  *   storage?: {get?: (key: string, fallback?: any) => any, set?: (key: string, value: any) => void},
  *   retryMs?: number,
  * }} [options]
  */
 export function createPlaceNames(api, options = {}) {
   const log = options.log ?? (() => {});
-  const fetchFn = options.fetch ?? ((...args) => fetch(...args));
+  /** @type {(url: string) => Promise<any>} */
+  const fetchFn = options.fetch ?? ((url) => fetch(url));
   const storage = options.storage;
   /** 拉取失败后的重试间隔：避免每 250 ms tick 都发一次失败请求。 */
   const retryMs = Number.isFinite(Number(options.retryMs)) ? Math.max(0, Number(options.retryMs)) : 5000;
@@ -205,5 +208,72 @@ export function createPlaceNames(api, options = {}) {
     get count() {
       return Array.isArray(cache.list) ? cache.list.length : 0;
     },
+  };
+}
+
+/**
+ * 站名兜底（坐标表 + 地图反查）。宿主没下发 `schedule.stages`（trip.slug 为空）时，
+ * 用终点节点坐标查最近城市：
+ *   1. 坐标表（cities.js）：得到音频 slug（gijon），与游戏坐标同源，不看游戏语言；
+ *   2. 地图 places（placeNames）：只用来补给人看的中文名（希洪）；英文游戏时也能当 slug 来源。
+ * 命中结果写回 trip.slug / trip.name / trip.nameSource。
+ *
+ * 同一终点（routeId + routeKey + stopNode）只查一次；routeKey 必须进键，
+ * 否则 routeId 为空时会把上一单/上一段的查名结果错用到新行程的同站号节点上。
+ *
+ * @param {{
+ *   cities: ReturnType<typeof import('./cities.js').createCities>,
+ *   placeNames: ReturnType<typeof createPlaceNames>,
+ *   log?: (message: string) => void,
+ * }} deps
+ */
+export function createStopFallback({ cities, placeNames, log = () => {} }) {
+  /** 坐标查名只做一次：同一个终点不重复扫。 */
+  let placeKey = '';
+  /** @type {{slug: string, name: string, metres: number | null} | null} */
+  let placeHit = null;
+  /** 查过且确定没得查了（城市表命中，或地图数据已就绪），避免每 tick 白扫。 */
+  let placeTried = false;
+
+  /**
+   * @param {any} state
+   * @param {ReturnType<typeof import('./trip.js').readTrip>} trip
+   */
+  return function apply(state, trip) {
+    if (!trip || trip.slug) return;
+    const pos = state?.route?.nodes?.[trip.stopNode]?.position;
+    const key = `${trip.routeId}|${trip.routeKey ?? ''}|${trip.stopNode}`;
+    if (key !== placeKey) {
+      placeKey = key;
+      placeHit = null;
+      placeTried = false;
+    }
+    if (!placeHit && !placeTried && Array.isArray(pos) && pos.length >= 2) {
+      // SCS 的 position 可能是 [x, y, z]（y 是高度），也可能已经是 [x, z]。
+      const px = Number(pos[0]);
+      const pz = Number(pos.length >= 3 ? pos[2] : pos[1]);
+      if (Number.isFinite(px) && Number.isFinite(pz)) {
+        // 1) 坐标表：拿到的是音频 slug（gijon），与游戏坐标同源，不看游戏语言
+        const city = cities.nearest(px, pz);
+        // 2) 地图 places：只用来补"给人看的中文名"（希洪）；英文游戏时它也能当 slug 来源
+        const shown = placeNames.nearestCity(px, pz);
+        const slug = city?.slug || slugify(shown);
+        if (slug || shown) {
+          placeHit = { slug: slug || '', name: shown || '', metres: city?.metres ?? null };
+          log(
+            `站名兜底 城市=${slug || '(无)'} 显示=${shown || '-'} 距=${
+              city ? `${city.metres}m` : '-'
+            }（坐标表 ${cities.map} / ${cities.count} 城）`,
+          );
+        }
+        // 城市表命中 → 定案；没命中但有地图数据 → 也算查过（中文名救不了 slug，别每 tick 重扫）
+        if (city || placeNames.ready) placeTried = true;
+      }
+    }
+    if (placeHit) {
+      trip.slug = placeHit.slug;
+      if (placeHit.name) trip.name = placeHit.name;
+      trip.nameSource = 'map';
+    }
   };
 }

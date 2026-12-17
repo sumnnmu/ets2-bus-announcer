@@ -277,6 +277,28 @@ assert.ok(
 );
 assert.ok(api.logs.some((line) => line.includes('注册应用 成功')), '应记录注册成功');
 
+// 真实米数切换按钮：点击切到游戏米数并持久化，再点切回
+{
+  /** @param {any} node @param {(n: any) => boolean} predicate @returns {any} */
+  const findNode = (node, predicate) => {
+    if (!node) return null;
+    if (predicate(node)) return node;
+    for (const child of node.children ?? []) {
+      const hit = findNode(child, predicate);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const distBtn = findNode(root, (n) => n.tagName === 'BUTTON' && n.textContent === '距离：真实');
+  assert.ok(distBtn, '主屏应有真实米数切换按钮');
+  distBtn.dispatch('click');
+  assert.equal(api.settings.get('realDistance'), false, '点击后应持久化 realDistance=false');
+  assert.equal(distBtn.textContent, '距离：游戏', '按钮文案切到游戏米数');
+  distBtn.dispatch('click');
+  assert.equal(api.settings.get('realDistance'), true, '再点切回真实米数');
+  assert.equal(distBtn.textContent, '距离：真实');
+}
+
 // 等播报（HEAD + 三段时间隙）
 await new Promise((resolve) => setTimeout(resolve, 400));
 const sources = FakeAudio.instances.map((audio) => audio.src);
