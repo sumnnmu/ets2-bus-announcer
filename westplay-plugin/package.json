@@ -1,0 +1,8 @@
+{
+  "name": "coachannouncer-westplay-plugin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test/model.test.mjs && node test/host.test.mjs"
+  }
+}

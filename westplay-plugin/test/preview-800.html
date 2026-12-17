@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>客运报站 · 800×480 主屏</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    html, body { margin: 0; background: #232a31; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+    #host { position: relative; margin: 24px; overflow: hidden; border-radius: 18px; background: #1f1f1f; }
+    .note { color: #9fb0bc; font-size: 12px; margin: 0 24px; }
+  </style>
+</head>
+<body>
+  <div id="host" class="screen app-window"></div>
+  <p class="note" id="note"></p>
+  <script>window.SHOT = { w: 800, h: 480 };</script>
+  <script type="module" src="./preview.js"></script>
+</body>
+</html>

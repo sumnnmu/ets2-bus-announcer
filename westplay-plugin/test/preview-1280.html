@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>客运报站 · 1280×898 实机尺寸</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    html, body { margin: 0; background: #232a31; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+    #host { position: relative; margin: 24px; overflow: hidden; border-radius: 18px; background: #1f1f1f; }
+    .note { color: #9fb0bc; font-size: 12px; margin: 0 24px; }
+  </style>
+</head>
+<body>
+  <!-- 与实机一致：容器 1280×898，左侧应用栏 171px，边距 16 -->
+  <div id="host" class="screen app-window"></div>
+  <p class="note" id="note"></p>
+  <script>window.SHOT = { w: 1280, h: 898, left: 171, edge: 16 };</script>
+  <script type="module" src="./preview.js"></script>
+</body>
+</html>

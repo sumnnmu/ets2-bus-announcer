@@ -1,0 +1,539 @@
+// @ts-check
+/**
+ * 主屏应用页。纯 DOM，不用 React：
+ * 宿主的 ui.render 外面虽然有错误边界，但组件一抛错就整块变黑，远端看不出问题。
+ * 这里任何异常都把原文写进页面，最差也能看见"界面出错：..."。
+ *
+ * 版式单栏（实机 800×480，左右分栏会把主数字挤没）：
+ *   eyebrow（下一站 · 第几站）→ 站名 / 距离（同一行）→ 路线轨 → 三格统计 → 操作
+ * 统计条用 margin-top:auto 压在底部，窗口变高时留白落在中间，不会上下各空一块。
+ *
+ * 挂载后打容器/根元素 rect 日志，黑屏时能立刻区分"容器 0 高"和"内容没画"。
+ */
+
+/** @param {Document} doc @param {string} tag @param {string} [className] @param {string} [text] */
+function el(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+/** 站名按字数分档字号：短名放到最大，长名自动收一档，避免折成两行孤字。
+ *  <5 字满号，5–6 字收一档，7–9 字再收，10 字以上最小档。 */
+function stationClass(name) {
+  const length = [...String(name || '')].length;
+  if (length >= 10) return 'ca-station tiny';
+  if (length >= 7) return 'ca-station tight';
+  if (length >= 5) return 'ca-station mid';
+  return 'ca-station';
+}
+
+/**
+ * 标题前的小客车图标。宿主与假 DOM 都可能没有 createElementNS——
+ * 拿不到就返回 null，标题退回纯文字，绝不因为一个装饰性图标把整页带崩。
+ * @param {Document} doc
+ */
+function makeBusMark(doc) {
+  if (typeof doc.createElementNS !== 'function') return null;
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(NS, 'svg');
+  svg.setAttribute('class', 'ca-logo');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of [
+    'M3 3.2h10a1.3 1.3 0 0 1 1.3 1.3v6a1.3 1.3 0 0 1-1.3 1.3H3a1.3 1.3 0 0 1-1.3-1.3v-6A1.3 1.3 0 0 1 3 3.2Z',
+    'M1.7 7.2h12.6',
+    'M4.6 11.8v1.6M11.4 11.8v1.6',
+  ]) {
+    const path = doc.createElementNS(NS, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.3');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+/** 让路原因 → 司机看得懂的三个状态，不显示 baibu-turn 这类内部词。 */
+const YIELD_LABEL = {
+  'baibu-turn': '让路中',
+  'baibu-change': '让路中',
+  'baibu-arrive': '让路中',
+  'baibu-voice': '让路中',
+  'baibu-clear': '可播报',
+  always: '让路中',
+  timeout: '让路中',
+  'finish-first': '可播报',
+  'arrive-first': '可播报',
+  off: '不让路',
+  never: '不让路',
+};
+
+/** @param {any} snap */
+function yieldLabel(snap) {
+  if (snap.voiceYield === 'never') return '不让路';
+  return YIELD_LABEL[snap.yield] || '可播报';
+}
+
+/** 拆成数值和单位两段，单位在界面里降一级字号。 */
+function formatDistance(metres) {
+  if (metres === null || metres === undefined || !Number.isFinite(metres)) {
+    return { value: '—', unit: '' };
+  }
+  if (metres < 1000) return { value: String(Math.round(metres)), unit: 'm' };
+  const km = metres / 1000;
+  return { value: km < 10 ? km.toFixed(1) : String(Math.round(km)), unit: 'km' };
+}
+
+/** 设置里的小距离：小于 1 km 用米，超过就换成公里。 */
+function formatMetres(metres) {
+  const value = Number(metres);
+  if (!Number.isFinite(value)) return '—';
+  return value < 1000 ? `${Math.round(value)} m` : `${(value / 1000).toFixed(1)} km`;
+}
+
+/** 剩余时间。速度来自游戏 telemetry（m/s），低于 2 m/s 不估算，免得停车时显示几小时。 */
+function formatEta(metres, speed) {
+  if (!Number.isFinite(metres) || !Number.isFinite(speed) || speed < 2) return '';
+  const seconds = metres / speed;
+  if (seconds < 60) return '不到 1 分钟';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `约 ${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `约 ${hours} 小时 ${rest} 分` : `约 ${hours} 小时`;
+}
+
+/**
+ * @param {ReturnType<import('../adapter.js').adapt>} api
+ * @param {{
+ *   snapshot: () => any,
+ *   subscribe: (fn: (snapshot: any) => void) => () => void,
+ *   toggleAuto: () => void,
+ *   setSetting: (key: string, value: any) => void,
+ *   preview: () => void,
+ *   chime: () => void,
+ *   baibuLabel: () => string,
+ *   baibuRoad: () => string | null,
+ *   baibuRunning: () => boolean,
+ * }} ctx
+ */
+export function createAppPage(api, ctx) {
+  /**
+   * @param {HTMLElement} container
+   * @returns {() => void}
+   */
+  return function mount(container) {
+    const doc = container?.ownerDocument ?? document;
+    const root = el(doc, 'section', 'ca-app');
+    root.setAttribute('aria-label', '客运报站');
+
+    let unsubscribe = () => {};
+    let disposed = false;
+
+    try {
+      // ---- 头部 ----
+      const head = el(doc, 'header', 'ca-head');
+      const title = el(doc, 'h1', 'ca-title');
+      const mark = makeBusMark(doc);
+      if (mark) title.appendChild(mark);
+      title.appendChild(el(doc, 'span', 'ca-title-text', '客运报站'));
+      title.appendChild(el(doc, 'small', 'ca-build', ctx.build ?? ''));
+      head.appendChild(title);
+
+      const headRight = el(doc, 'div', 'ca-head-right');
+      const pill = el(doc, 'span', 'ca-pill');
+      const dot = el(doc, 'i');
+      const pillText = el(doc, 'b', '', '—');
+      pill.append(dot, pillText);
+
+      const gear = el(doc, 'button', 'ca-gear', '设置');
+      gear.setAttribute('type', 'button');
+      gear.setAttribute('aria-expanded', 'false');
+      headRight.append(pill, gear);
+      head.appendChild(headRight);
+      root.appendChild(head);
+
+      // ---- 主体 ----
+      const body = el(doc, 'div', 'ca-body');
+      const hero = el(doc, 'div', 'ca-hero');
+
+      const eyebrow = el(doc, 'div', 'ca-eyebrow', '');
+      const mainRow = el(doc, 'div', 'ca-row-main');
+
+      const namebox = el(doc, 'div', 'ca-namebox');
+      const station = el(doc, 'div', 'ca-station', '—');
+      const leg = el(doc, 'div', 'ca-leg', '');
+      namebox.append(station, leg);
+
+      const distbox = el(doc, 'div', 'ca-distbox');
+      const dist = el(doc, 'div', 'ca-dist');
+      const distNum = el(doc, 'span', 'ca-num', '—');
+      const distUnit = el(doc, 'span', 'ca-unit', '');
+      dist.append(distNum, distUnit);
+      const eta = el(doc, 'div', 'ca-eta', '');
+      distbox.append(dist, eta);
+
+      mainRow.append(namebox, distbox);
+
+      const track = el(doc, 'div', 'ca-track');
+      const trackLine = el(doc, 'div', 'ca-track-line');
+      track.hidden = true;
+
+      hero.append(eyebrow, mainRow, track);
+
+      // ---- 三格统计 ----
+      const stats = el(doc, 'div', 'ca-stats');
+      /** @param {string} label */
+      const stat = (label) => {
+        const box = el(doc, 'div', 'ca-stat');
+        box.appendChild(el(doc, 'span', 'ca-stat-label', label));
+        const value = el(doc, 'b', 'ca-stat-value', '—');
+        box.appendChild(value);
+        stats.appendChild(box);
+        return value;
+      };
+      const speedValue = stat('当前速度');
+      const legValue = stat('本段');
+      const voiceValue = stat('语音协作');
+
+      // ---- 操作 ----
+      const actions = el(doc, 'div', 'ca-actions');
+      const toggle = el(doc, 'button', 'ca-btn primary', '暂停播报');
+      toggle.setAttribute('type', 'button');
+      const test = el(doc, 'button', 'ca-btn ghost', '试听这一段');
+      test.setAttribute('type', 'button');
+      const chime = el(doc, 'button', 'ca-btn ghost', '提示音');
+      chime.setAttribute('type', 'button');
+      actions.append(toggle, test, chime);
+
+      body.append(hero, stats, actions);
+      root.appendChild(body);
+
+      // ---- 设置 ----
+      const settings = el(doc, 'div', 'ca-settings');
+      settings.hidden = true;
+      const settingsInner = el(doc, 'div', 'ca-settings-inner');
+      settings.appendChild(settingsInner);
+
+      // 设置是覆盖式页面，必须自带出口；不能靠再点一次被顶出视野的齿轮。
+      const settingsHead = el(doc, 'div', 'ca-settings-head');
+      settingsHead.appendChild(el(doc, 'h2', 'ca-settings-title', '设置'));
+      const done = el(doc, 'button', 'ca-btn primary', '完成');
+      done.setAttribute('type', 'button');
+      done.addEventListener('click', () => showSettings());
+      settingsHead.appendChild(done);
+      settingsInner.appendChild(settingsHead);
+
+      /** 分组标题：声音 / 播报 / 显示。同组的项挨在一起，不再被 auto-fit 拆到两列。 */
+      const group = (title) => {
+        settingsInner.appendChild(el(doc, 'h3', 'ca-group-title', title));
+      };
+
+      /**
+       * 标签 + 控件（+ 右侧实时数值）一行。
+       * 返回数值节点，供 paint 回写；没有数值时返回 undefined。
+       * @param {string} label
+       * @param {HTMLElement} control
+       * @param {{value?: string, hint?: string}} [options]
+       */
+      const controlRow = (label, control, options = {}) => {
+        const wrap = el(doc, 'div', 'ca-row');
+        const main = el(doc, 'div', 'ca-row-main');
+        main.append(el(doc, 'span', 'ca-row-label', label), control);
+        const value = options.value === undefined ? undefined : el(doc, 'span', 'ca-row-value', options.value);
+        if (value) main.appendChild(value);
+        wrap.appendChild(main);
+        if (options.hint) wrap.appendChild(el(doc, 'small', 'ca-row-hint', options.hint));
+        settingsInner.appendChild(wrap);
+        return value;
+      };
+
+      /**
+       * 开关行：说明在左，开关贴右；整行是 label，点文字也能切。
+       * @param {string} label
+       * @param {HTMLInputElement} control
+       * @param {string} [hint]
+       */
+      const switchRow = (label, control, hint) => {
+        const wrap = el(doc, 'label', 'ca-row switch');
+        const text = el(doc, 'div', 'ca-row-text');
+        text.appendChild(el(doc, 'span', 'ca-row-label', label));
+        if (hint) text.appendChild(el(doc, 'small', 'ca-row-hint', hint));
+        wrap.append(text, control);
+        settingsInner.appendChild(wrap);
+      };
+
+      group('声音');
+
+      const volume = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-range'));
+      volume.type = 'range';
+      volume.min = '0';
+      volume.max = '100';
+      volume.step = '5';
+      const volumeValue = controlRow('音量', volume, { value: '80%' });
+
+      const yieldMode = /** @type {HTMLSelectElement} */ (el(doc, 'select', 'ca-select'));
+      for (const [value, label] of [
+        ['auto', '自动（路口让路）'],
+        ['always', '只在百步静音时播'],
+        ['never', '不让路'],
+      ]) {
+        const option = el(doc, 'option', '', label);
+        option.value = value;
+        yieldMode.appendChild(option);
+      }
+      controlRow('与百步语音', yieldMode);
+
+      group('播报');
+
+      const approach = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-range'));
+      approach.type = 'range';
+      approach.min = '300';
+      approach.max = '1500';
+      approach.step = '50';
+      const approachValue = controlRow('提前播报距离', approach, {
+        value: '600 m',
+        hint: '进入该距离时播「即将到站」',
+      });
+
+      group('显示');
+
+      const hud = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
+      hud.type = 'checkbox';
+      switchRow('仪表小条', hud, '关掉后仪表上不再显示，播报照常');
+
+      const welcome = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
+      welcome.type = 'checkbox';
+      switchRow('新单欢迎语', welcome, '接单后先播一段欢迎，默认关闭');
+
+      root.appendChild(settings);
+
+      let trackKey = '';
+      let lastStationKind = 'ca-station';
+      let open = false;
+
+      /**
+       * 路线轨：三个锚点（起点 / 下一站 / 终点）+ 中间站小刻度。
+       * 只在站数、站序、站名变化时重建，其余帧不动 DOM。
+       * @param {any} snap
+       */
+      const paintTrack = (snap) => {
+        const count = Math.max(0, Number(snap.stopCount) || 0);
+        const index = Math.max(0, Number(snap.stopIndex) || 0);
+        const last = index >= count - 1;
+        const key = `${snap.active ? 1 : 0}|${count}|${index}|${last}|${snap.name || ''}|${snap.sourceName || ''}`;
+        if (key === trackKey) return;
+        trackKey = key;
+
+        track.textContent = '';
+        if (!snap.active || count <= 1) {
+          track.hidden = true;
+          return;
+        }
+        track.hidden = false;
+        track.appendChild(trackLine);
+        // 起点 → 下一站 这段走绿：末站时直接拉满。
+        const fill = el(doc, 'i', 'ca-track-fill');
+        fill.setAttribute('style', `width:${last ? 100 : 50}%`);
+        track.appendChild(fill);
+
+        /** @type {Array<[number, string]>} */
+        const nodes = last ? [[0, 'past'], [100, 'now']] : [[0, 'past'], [50, 'now'], [100, 'end']];
+        for (const [pct, kind] of nodes) {
+          const node = el(doc, 'i', `ca-node ${kind}`);
+          node.setAttribute('style', `left:${pct}%`);
+          track.appendChild(node);
+        }
+
+        // 下一站和终点之间还剩几站，就画几个小刻度：不标名，只表示"还有几站"。
+        if (!last) {
+          const remaining = count - 1 - index;
+          for (let i = 1; i < remaining; i += 1) {
+            const tick = el(doc, 'i', 'ca-tick');
+            tick.setAttribute('style', `left:${50 + (i / remaining) * 50}%`);
+            track.appendChild(tick);
+          }
+        }
+
+        track.appendChild(el(doc, 'span', 'ca-track-label left', snap.sourceName || '起点'));
+        if (last) {
+          track.appendChild(el(doc, 'span', 'ca-track-label right now', `${snap.name || '终点'} · 终点`));
+        } else {
+          track.appendChild(el(doc, 'span', 'ca-track-label mid now', snap.name || `第 ${index + 1} 站`));
+          track.appendChild(el(doc, 'span', 'ca-track-label right', '终点'));
+        }
+      };
+
+      /** @param {any} snap */
+      const paint = (snap) => {
+        if (!snap) return;
+        const auto = snap.auto !== false;
+        pill.classList.toggle('on', auto);
+        pillText.textContent = auto ? '自动播报' : '已暂停';
+        toggle.textContent = auto ? '暂停播报' : '开启播报';
+        // 主操作永远是白底实心：暂停时它是"恢复播报"，更要点得着。
+        toggle.classList.remove('ghost');
+        test.disabled = !snap.active;
+        chime.disabled = !snap.active;
+
+        const count = Math.max(1, Number(snap.stopCount) || 1);
+        const index = Math.max(0, Number(snap.stopIndex) || 0);
+
+        if (snap.active) {
+          eyebrow.textContent = snap.paused
+            ? '游戏已暂停'
+            : snap.shown === false
+              ? '未在游戏中'
+              : `下一站 · 第 ${index + 1} 站 / 共 ${count} 站`;
+
+          const stationText = snap.name || `第 ${index + 1} 站`;
+          station.textContent = stationText;
+          // 只在字数分档变化时改 className，别每帧都触发重算样式。
+          const stationKind = stationClass(stationText);
+          if (stationKind !== lastStationKind) {
+            lastStationKind = stationKind;
+            station.className = stationKind;
+          }
+          const legText = snap.sourceName && snap.name ? `${snap.sourceName} → ${snap.name}` : '';
+          leg.textContent = legText;
+          leg.hidden = !legText;
+
+          const distance = formatDistance(snap.metres);
+          distNum.textContent = distance.value;
+          distUnit.textContent = distance.unit;
+          eta.textContent = formatEta(snap.metres, snap.speed);
+          distbox.hidden = false;
+
+          const kmh = Number.isFinite(snap.speed) ? Math.round(snap.speed * 3.6) : null;
+          // telemetry 里 speedLimit 也是 m/s，换算后再比，否则一直误报超速。
+          const limit = Number.isFinite(snap.speedLimit) ? Math.round(snap.speedLimit * 3.6) : null;
+          speedValue.textContent = kmh === null ? '—' : `${kmh} km/h`;
+          speedValue.classList.toggle('ca-warn', kmh !== null && limit !== null && kmh > limit + 2);
+
+          if (snap.stageCount > 0 && snap.stageIndex >= 0) {
+            legValue.textContent = `第 ${snap.stageIndex + 1} / ${snap.stageCount} 段`;
+          } else if (count > 1) {
+            legValue.textContent = `还剩 ${count - 1 - index} 站`;
+          } else {
+            legValue.textContent = '—';
+          }
+
+          const voiceText = yieldLabel(snap);
+          voiceValue.textContent = voiceText;
+          voiceValue.classList.toggle('ca-ok', voiceText !== '不让路');
+        } else {
+          eyebrow.textContent = '未在客运任务中';
+          station.textContent = '待命';
+          if (lastStationKind !== 'ca-station') {
+            lastStationKind = 'ca-station';
+            station.className = 'ca-station';
+          }
+          leg.textContent = '接到客运合同后自动开始报站';
+          leg.hidden = false;
+          distNum.textContent = '—';
+          distUnit.textContent = '';
+          eta.textContent = '';
+          // 没接单时距离位留空：一个巨大的「—」像个破折号，比空着难看。
+          distbox.hidden = true;
+          speedValue.textContent = '—';
+          speedValue.classList.remove('ca-warn');
+          legValue.textContent = '—';
+          voiceValue.textContent = '—';
+          voiceValue.classList.remove('ca-ok');
+        }
+
+        paintTrack(snap);
+
+        volume.value = String(Math.round((snap.volume ?? 0.8) * 100));
+        volumeValue.textContent = `${Math.round((snap.volume ?? 0.8) * 100)}%`;
+        approach.value = String(snap.approachMetres ?? 600);
+        approachValue.textContent = formatMetres(snap.approachMetres ?? 600);
+        yieldMode.value = snap.voiceYield ?? 'auto';
+        hud.checked = snap.hud !== false;
+        welcome.checked = snap.welcome === true;
+      };
+
+      /** 设置面板展示。 */
+      const showSettings = () => {
+        open = !open;
+        settings.hidden = !open;
+        gear.setAttribute('aria-expanded', open ? 'true' : 'false');
+        gear.classList.toggle('active', open);
+      };
+
+      gear.addEventListener('click', showSettings);
+      toggle.addEventListener('click', () => ctx.toggleAuto());
+      test.addEventListener('click', () => ctx.preview());
+      chime.addEventListener('click', () => ctx.chime());
+      volume.addEventListener('input', () => ctx.setSetting('volume', Number(volume.value) / 100));
+      // 用 input 不用 change：拖动过程中数值和播报阈值就跟着走，松手不用再确认。
+      approach.addEventListener('input', () => ctx.setSetting('approachMetres', Number(approach.value)));
+      yieldMode.addEventListener('change', () => ctx.setSetting('voiceYield', yieldMode.value));
+      hud.addEventListener('change', () => ctx.setSetting('hud', hud.checked));
+      welcome.addEventListener('change', () => ctx.setSetting('welcome', welcome.checked));
+
+      container.appendChild(root);
+      paint(ctx.snapshot());
+      unsubscribe = ctx.subscribe(paint);
+
+      // ---- 一次性的尺寸诊断 ----
+      try {
+        const box = container.getBoundingClientRect?.();
+        const rect = root.getBoundingClientRect?.();
+        const view = doc.defaultView;
+        const style = view?.getComputedStyle?.(root);
+        const at = (value) => `${Math.round(value?.left ?? 0)},${Math.round(value?.top ?? 0)}`;
+        api.log(
+          `挂载 容器=${container.tagName ?? '?'}.${container.className || '-'} ${Math.round(box?.width ?? 0)}x${Math.round(
+            box?.height ?? 0,
+          )} 根=${Math.round(rect?.width ?? 0)}x${Math.round(rect?.height ?? 0)}@${at(rect)} display=${style?.display ?? '?'} position=${
+            style?.position ?? '?'
+          }`,
+        );
+      } catch {
+        /* 拿不到就算了 */
+      }
+      // 第二帧再确认一次：首帧 0 宽、下一帧才撑开的情况在黑屏里很常见。
+      const check = setTimeout(() => {
+        if (disposed) return;
+        try {
+          const rect = root.getBoundingClientRect?.();
+          api.log(`布局 300ms 根=${Math.round(rect?.width ?? 0)}x${Math.round(rect?.height ?? 0)}`);
+        } catch {
+          /* 拿不到就算了 */
+        }
+      }, 300);
+
+      return () => {
+        disposed = true;
+        clearTimeout(check);
+        unsubscribe();
+        try {
+          root.remove();
+        } catch {
+          /* 已经移除 */
+        }
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      api.log(`界面挂载失败：${message}`);
+      root.textContent = `界面出错：${message}（播报仍在运行）`;
+      try {
+        container?.appendChild?.(root);
+      } catch {
+        /* 什么都做不了 */
+      }
+      return () => {
+        try {
+          root.remove();
+        } catch {
+          /* 已经移除 */
+        }
+      };
+    }
+  };
+}

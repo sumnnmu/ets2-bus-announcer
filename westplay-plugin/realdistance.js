@@ -1,0 +1,299 @@
+// @ts-check
+/**
+ * 真实公里数：沿路线折线到下一站的实际几何米数（与百步 2.1.8 的「真实公里数」同一口径）。
+ *
+ * 游戏 telemetry / route.distances 是按区域比例（欧陆 19、英国 15、城市 3）把压缩地图的
+ * 几何长度乘回去的"模拟公里"。这里换算成地图几何本身的实际公里：
+ *   1. 优先：宿主地图画出的路线折线 `routeShown`（span 点集的原始米数，天然按区域）。
+ *      车当前位置沿折线 `locate`，下一站节点沿折线 `alongOf`，两者差值 = 真实剩余米数。
+ *   2. 拿不到折线时：行驶中实测的比例（导航剩余米数的减少量 ÷ 车实际移动的几何米数）。
+ *   3. 还没有实测比例：地图数据的 `scale`。
+ *   4. 都没有（宿主没给地图）：保留宿主原始 `distances`（旧行为），不做猜测。
+ *
+ * 只影响距离/剩余时间/到站阈值；站表、站名、班次、去重逻辑都不动。
+ */
+
+const SCALE_MIN = 1.5;
+const SCALE_MAX = 40;
+const DEFAULT_SCALE = 19;
+const CELL = 250;
+const MOVE_SAMPLE_M = 40;
+const LOCATE_LIMIT_M = 25;
+const ALONG_LIMIT_M = 40;
+
+/** @param {unknown} value */
+function finite(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * 地图上的 routeShown 与 state.route 是不是同一条路线。
+ * 宿主给插件的 state 是只读拷贝、地图上下文里是原对象，不能用 `===` 比较；
+ * 比较 id、节点/路径数量与首中尾三个节点的坐标（新路线或改道后节点会变）。
+ * @param {any} shown
+ * @param {any} route
+ */
+export function sameRoute(shown, route) {
+  const own = shown?.route;
+  if (!own || !route) return false;
+  if (own === route) return true;
+  if (own.id != null && route.id != null && own.id !== route.id) return false;
+  const a = own.nodes;
+  const b = route.nodes;
+  if (!a?.length || a.length !== b?.length || own.paths?.length !== route.paths?.length) return false;
+  /** @param {any} one @param {any} other */
+  const same = (one, other) =>
+    Array.isArray(one) && Array.isArray(other) && one[0] === other[0] && one[1] === other[1];
+  return (
+    same(a[0]?.position, b[0]?.position) &&
+    same(a.at(-1)?.position, b.at(-1)?.position) &&
+    same(a[a.length >> 1]?.position, b[b.length >> 1]?.position)
+  );
+}
+
+/**
+ * 路线折线 → 可查询的轨迹。
+ * @param {any} spans 地图 routeShown 的 spans（多个 span，每个是 [x, z] 点数组）
+ */
+export function createTrack(spans) {
+  /** @type {number[][]} */
+  const points = [];
+  /** @type {number[]} */
+  const along = [];
+  for (const span of Array.isArray(spans) ? spans : []) {
+    for (const p of Array.isArray(span) ? span : []) {
+      if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+      const last = points.length ? points[points.length - 1] : null;
+      const step = last ? Math.hypot(p[0] - last[0], p[1] - last[1]) : 0;
+      if (last && step < 0.05) continue;
+      along.push(last ? along[along.length - 1] + step : 0);
+      points.push([p[0], p[1]]);
+    }
+  }
+  const length = along.length ? along[along.length - 1] : 0;
+
+  /** @type {Map<string, number[]>} */
+  const grid = new Map();
+  /** @param {number} x @param {number} z */
+  const cellOf = (x, z) => `${Math.floor(x / CELL)}_${Math.floor(z / CELL)}`;
+  /** @param {string} key @param {number} segment */
+  const addCell = (key, segment) => {
+    const list = grid.get(key);
+    if (list) list.push(segment);
+    else grid.set(key, [segment]);
+  };
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (CELL / 2)) || 1;
+    let lastKey = '';
+    for (let s = 0; s <= steps; s += 1) {
+      const key = cellOf(a[0] + ((b[0] - a[0]) * s) / steps, a[1] + ((b[1] - a[1]) * s) / steps);
+      if (key === lastKey) continue;
+      lastKey = key;
+      addCell(key, i);
+    }
+  }
+
+  /**
+   * 线段 i（points[i-1] → points[i]）上离 (x, z) 最近的点。
+   * @param {number} i
+   * @param {number} x
+   * @param {number} z
+   */
+  const project = (i, x, z) => {
+    const a = points[i - 1];
+    const b = points[i];
+    const len = along[i] - along[i - 1];
+    if (!(len > 0)) return { distance: Math.hypot(x - a[0], z - a[1]), at: along[i - 1] };
+    const ux = (b[0] - a[0]) / len;
+    const uz = (b[1] - a[1]) / len;
+    const t = Math.max(0, Math.min(len, (x - a[0]) * ux + (z - a[1]) * uz));
+    const px = a[0] + ux * t;
+    const pz = a[1] + uz * t;
+    return { distance: Math.hypot(x - px, z - pz), at: along[i - 1] + t };
+  };
+
+  /**
+   * 折线上离 (x, z) 最近、且距离不超过 limit 的位置（沿路线的米数）；没有返回 null。
+   * @param {number} x @param {number} z @param {number} limit
+   */
+  const nearest = (x, z, limit) => {
+    let best = null;
+    const cx = Math.floor(x / CELL);
+    const cz = Math.floor(z / CELL);
+    for (let a = -1; a <= 1; a += 1) {
+      for (let b = -1; b <= 1; b += 1) {
+        const list = grid.get(`${cx + a}_${cz + b}`);
+        if (!list) continue;
+        for (const i of list) {
+          const hit = project(i, x, z);
+          if (hit.distance <= limit && (!best || hit.distance < best.distance)) best = hit;
+        }
+      }
+    }
+    return best;
+  };
+
+  return {
+    length,
+    /** 车当前位置在路线上的里程（米）；偏离路线超过 limit 返回 null。 */
+    locate(x, z, limit = LOCATE_LIMIT_M) {
+      return nearest(x, z, limit)?.at ?? null;
+    },
+    /** 路线上的某个点（节点坐标）对应的里程（米）；离路线超过 limit 返回 null。 */
+    alongOf(x, z, limit = ALONG_LIMIT_M) {
+      return nearest(x, z, limit)?.at ?? null;
+    },
+  };
+}
+
+/**
+ * 节点坐标统一成 [x, z]：实机是 2 元 [x, z]，也兼容 [x, y, z]。
+ * @param {unknown} position
+ */
+function pointOf(position) {
+  if (!Array.isArray(position) || position.length < 2) return null;
+  const x = Number(position[0]);
+  const z = Number(position.length >= 3 ? position[2] : position[1]);
+  return Number.isFinite(x) && Number.isFinite(z) ? [x, z] : null;
+}
+
+/**
+ * @param {{
+ *   getMap?: () => any,
+ *   log?: (message: string) => void,
+ * }} [options]
+ */
+export function createRealDistance(options = {}) {
+  const getMap = options.getMap ?? (() => null);
+  const log = options.log ?? (() => {});
+
+  /** @type {{length: number, locate: (x: number, z: number, limit?: number) => number | null, alongOf: (x: number, z: number, limit?: number) => number | null} | null} */
+  let track = null;
+  /** @type {any} */
+  let trackSpans = null;
+  let trackLogKey = '';
+  /** 行驶实测的"游戏米 / 几何米"比例（EMA）。 */
+  let scale = 0;
+  /** @type {{x: number, z: number, nav: number} | null} */
+  let scaleFrom = null;
+  let scaleRoute = '';
+  let lastSource = 'game';
+
+  /** 读地图状态；宿主没有 map 或读失败都返回 null。 */
+  function mapNow() {
+    try {
+      if (typeof getMap !== 'function') return null;
+      return getMap() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 每个 tick 开头同步路线折线与实测比例。
+   * @param {any} state
+   */
+  function sync(state) {
+    const route = state?.route ?? null;
+    const shown = mapNow()?.routeShown ?? null;
+    const spans = sameRoute(shown, route) ? shown.active ?? shown.spans : null;
+    const usable = Array.isArray(spans) && spans.length > 0;
+    if (!usable) {
+      track = null;
+      trackSpans = null;
+    } else if (spans !== trackSpans) {
+      track = createTrack(spans);
+      trackSpans = spans;
+      if (track.length > 0) {
+        const key = `${route?.id ?? ''}|${spans.length}|${Math.round(track.length)}`;
+        if (key !== trackLogKey) {
+          trackLogKey = key;
+          log(`真实公里 轨迹 ${Math.round(track.length)}m · ${spans.length} 段`);
+        }
+      }
+    }
+
+    const telemetry = state?.telemetry;
+    const routeKey = route ? String(route.id ?? 'route') : '';
+    if (routeKey !== scaleRoute) {
+      scaleRoute = routeKey;
+      scaleFrom = null;
+    }
+    const nav = finite(telemetry?.navigationDistance);
+    const tx = finite(telemetry?.x);
+    const tz = finite(telemetry?.z);
+    if (route && nav !== null && nav > 0 && telemetry?.paused !== true && tx !== null && tz !== null) {
+      if (!scaleFrom) {
+        scaleFrom = { x: tx, z: tz, nav };
+      } else {
+        const moved = Math.hypot(tx - scaleFrom.x, tz - scaleFrom.z);
+        if (moved >= MOVE_SAMPLE_M) {
+          const ratio = (scaleFrom.nav - nav) / moved;
+          if (ratio > 0.8 && ratio < SCALE_MAX) scale = scale ? scale * 0.7 + ratio * 0.3 : ratio;
+          scaleFrom = { x: tx, z: tz, nav };
+        }
+      }
+    } else if (nav === null || nav <= 0) {
+      scaleFrom = null;
+    }
+  }
+
+  /** 回退比例：实测 → 地图清单 scale → 19（仅当宿主地图可用）；宿主没地图返回 null。 */
+  function scaleInfo() {
+    if (Number.isFinite(scale) && scale > SCALE_MIN && scale < SCALE_MAX) {
+      return { value: scale, source: 'scale' };
+    }
+    const map = mapNow();
+    if (!map) return null;
+    const mapScale = finite(Number(map?.data?.scale));
+    if (mapScale !== null && mapScale > SCALE_MIN) return { value: mapScale, source: 'map' };
+    return { value: DEFAULT_SCALE, source: 'default' };
+  }
+
+  /**
+   * 这一腿到下一站的真实米数。由 readTrip 调用（第二个参数）。
+   * @param {any} state
+   * @param {{stop: number, gameMetres: number, passed: boolean}} info
+   */
+  function metres(state, info) {
+    sync(state);
+    if (info.passed) {
+      lastSource = 'passed';
+      return 0;
+    }
+    const telemetry = state?.telemetry;
+    const tx = finite(telemetry?.x);
+    const tz = finite(telemetry?.z);
+    if (track && tx !== null && tz !== null) {
+      const point = pointOf(state?.route?.nodes?.[info.stop]?.position);
+      if (point) {
+        const at = track.locate(tx, tz);
+        if (at !== null) {
+          const stopAt = track.alongOf(point[0], point[1]);
+          if (stopAt !== null) {
+            lastSource = 'track';
+            return Math.max(0, stopAt - at);
+          }
+        }
+      }
+    }
+    const game = Math.max(0, finite(info.gameMetres) ?? 0);
+    const info2 = scaleInfo();
+    if (!info2) {
+      lastSource = 'game';
+      return game;
+    }
+    lastSource = info2.source;
+    return Math.max(0, game / info2.value);
+  }
+
+  return {
+    sync,
+    metres,
+    source: () => lastSource,
+    trackLength: () => track?.length ?? null,
+    scale: () => scaleInfo()?.value ?? null,
+  };
+}

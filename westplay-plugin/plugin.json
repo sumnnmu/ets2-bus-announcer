@@ -1,0 +1,10 @@
+{
+  "id": "coachannouncer",
+  "name": "客运报站",
+  "version": "1.5.17",
+  "api": 1,
+  "entry": "main.js",
+  "styles": [
+    "styles.css"
+  ]
+}

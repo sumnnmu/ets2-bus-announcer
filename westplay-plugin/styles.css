@@ -1,0 +1,783 @@
+/* 插件样式直接注入 document.head，和宿主其他页面共享作用域。
+   每条规则都挂在 .ca- 前缀下，不写裸标签选择器。
+
+   实机容器是 1280×898（内容区 1093×866，左侧应用栏 171px）。
+   原来按 800×480 定 17px 正文，实机上整体小了约 35%，根本看不清。
+   现在全部按 vmin 走：.ca-app 基准字号 clamp(18px, 2.7vmin, 30px)，
+   898 高时约 24px；小字用 em 从基准派生，主数字用 clamp 直接挂钩视口比例。
+   换屏幕不用逐条改，只改这一个基准。
+
+   版式：单栏——eyebrow → 站名 / 距离 → 路线轨 → 三格统计 → 操作。
+   配色：底 #1f1f1f / 卡片 #292929 / 描边 #3f3f3f / 字 #ffffff /
+         次要 #b1b1b1 / 强调 #97c459（取自设计稿取色）。 */
+
+.ca-app {
+  --ca-bg: #1f1f1f;
+  --ca-card: #292929;
+  --ca-line: #3f3f3f;
+  --ca-fg: #ffffff;
+  --ca-dim: #b1b1b1;
+  --ca-faint: #797979;
+  --ca-accent: #97c459;
+  --ca-warn: #e0a33a;
+  /* 设置页标签列宽，值随视口变长，hint 缩进靠它对齐。 */
+  --ca-label-col: clamp(150px, 15vmin, 240px);
+
+  /* 宿主给插件的容器是整窗（div.screen.app-window, inset:0），
+     但左侧有应用栏。宿主自己的 .app-panel 用 --content-left / --edge 绕开它；
+     这里必须用同一套坐标，否则内容从 x=0 开始，整块藏在应用栏后面。 */
+  position: absolute;
+  left: var(--content-left, 170px);
+  right: var(--edge, 16px);
+  top: var(--edge, 16px);
+  bottom: var(--edge, 16px);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  padding: clamp(14px, 1.8vmin, 26px) clamp(20px, 2.6vmin, 34px);
+  overflow: auto;
+  color: var(--ca-fg);
+  background: var(--ca-bg);
+  font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: clamp(18px, 2.7vmin, 30px);
+  font-weight: 400;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- 头部 ---------- */
+
+.ca-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8em;
+  padding-bottom: .5em;
+  border-bottom: 1px solid var(--ca-line);
+}
+
+.ca-title {
+  display: flex;
+  align-items: center;
+  gap: .28em;
+  margin: 0;
+  font-size: 1.5em;
+  font-weight: 600;
+  letter-spacing: .01em;
+}
+
+.ca-logo {
+  flex: 0 0 auto;
+  width: .72em;
+  height: .72em;
+  color: var(--ca-fg);
+}
+
+.ca-title-text {
+  flex: 0 0 auto;
+}
+
+/* 构建号：实机上没变成 1.1.1 就是还在跑旧包。 */
+.ca-build {
+  font-size: .5em;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--ca-faint);
+}
+
+.ca-head-right {
+  display: flex;
+  align-items: center;
+  gap: .5em;
+}
+
+.ca-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .4em;
+  padding: .26em .72em;
+  border-radius: 999px;
+  font-size: .8em;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--ca-dim);
+  background: transparent;
+  border: 1px solid var(--ca-line);
+}
+
+.ca-pill i {
+  width: .42em;
+  height: .42em;
+  border-radius: 50%;
+  background: var(--ca-dim);
+}
+
+.ca-pill.on {
+  color: var(--ca-accent);
+  border-color: color-mix(in srgb, var(--ca-accent) 52%, transparent);
+}
+
+.ca-pill.on i {
+  background: var(--ca-accent);
+  box-shadow: 0 0 .4em color-mix(in srgb, var(--ca-accent) 70%, transparent);
+}
+
+.ca-gear {
+  appearance: none;
+  min-height: 2.5em;
+  padding: 0 .9em;
+  border: 1px solid var(--ca-line);
+  border-radius: .45em;
+  color: var(--ca-fg);
+  background: transparent;
+  font: inherit;
+  font-size: .8em;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ca-gear:hover,
+.ca-gear.active {
+  background: var(--ca-card);
+}
+
+.ca-gear:active {
+  transform: translateY(1px);
+}
+
+/* ---------- 主体：单栏 ---------- */
+
+.ca-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: .5em;
+  width: 100%;
+  max-width: 1200px;
+  min-height: 0;
+  margin: 0 auto;
+  padding-top: .5em;
+}
+
+/* hero 吃掉剩余高度并居中，统计和按钮自然贴底。 */
+.ca-hero {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ca-eyebrow {
+  font-size: .72em;
+  letter-spacing: .14em;
+  color: var(--ca-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 站名和距离同一行：一次注视读完"哪一站、还有多远"。
+   距离按 23vmin（1093 宽的实机上约 206px），站名过长时先截站名，不挤数字。 */
+.ca-row-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: .8em;
+  margin-top: .1em;
+}
+
+.ca-namebox {
+  min-width: 0;
+}
+
+.ca-station {
+  font-size: clamp(56px, 11.5vmin, 134px);
+  font-weight: 600;
+  line-height: 1.14;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 站名按字数收档（ui/app.js 按字数挂类）：
+   "法鲁" 这种短名满号，"阿尔赫西拉斯" 收一档，再长就再收，
+   免得在 1093 宽里折成两行、最后一行只剩一个孤零零的字。 */
+.ca-station.mid {
+  font-size: clamp(50px, 10vmin, 116px);
+}
+
+.ca-station.tight {
+  font-size: clamp(42px, 8.4vmin, 98px);
+}
+
+.ca-station.tiny {
+  font-size: clamp(36px, 7vmin, 82px);
+}
+
+.ca-leg {
+  margin-top: .2em;
+  font-size: .66em;
+  line-height: 1.4;
+  color: var(--ca-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ca-distbox {
+  flex: 0 0 auto;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ca-dist {
+  font-size: clamp(96px, 23vmin, 250px);
+  font-weight: 300;
+  line-height: .95;
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ca-fg);
+}
+
+.ca-unit {
+  margin-left: .1em;
+  font-size: .28em;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--ca-dim);
+}
+
+.ca-eta {
+  margin-top: .25em;
+  font-size: .66em;
+  color: var(--ca-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.ca-eta:empty {
+  display: none;
+}
+
+/* ---------- 路线轨 ---------- */
+
+/* 三个锚点：起点、下一站、终点。中间站只画小刻度不标名，
+   站再多也不会把标签挤成一团。 */
+.ca-track {
+  position: relative;
+  margin-top: .7em;
+  padding-bottom: 2em;
+  min-height: 20px;
+}
+
+.ca-track[hidden] {
+  display: none;
+}
+
+.ca-track-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 7px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ca-line);
+}
+
+/* 已经走到"下一站"这一段用强调绿填上，剩下到终点的保持描边灰。 */
+.ca-track-fill {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  height: 4px;
+  width: 0;
+  border-radius: 2px;
+  background: var(--ca-accent);
+}
+
+.ca-node {
+  position: absolute;
+  top: 0;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid var(--ca-line);
+  background: var(--ca-bg);
+}
+
+.ca-node.past {
+  border-color: transparent;
+  background: var(--ca-accent);
+}
+
+.ca-node.end {
+  border-color: var(--ca-line);
+}
+
+.ca-node.now {
+  border-color: var(--ca-accent);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--ca-accent) 16%, transparent);
+}
+
+.ca-tick {
+  position: absolute;
+  top: 3.5px;
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  border-radius: 50%;
+  background: var(--ca-line);
+}
+
+.ca-track-label {
+  position: absolute;
+  top: 26px;
+  max-width: 40%;
+  font-size: .64em;
+  line-height: 1.3;
+  color: var(--ca-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ca-track-label.left {
+  left: 0;
+}
+
+.ca-track-label.mid {
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+}
+
+.ca-track-label.right {
+  right: 0;
+  text-align: right;
+}
+
+.ca-track-label.now {
+  color: var(--ca-fg);
+  font-weight: 600;
+}
+
+/* ---------- 三格统计 ---------- */
+
+/* margin-top:auto 把统计和按钮压到底部，上方留白由 hero 居中承担。 */
+.ca-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .6em;
+  margin-top: auto;
+  padding-top: .4em;
+}
+
+.ca-stat {
+  min-width: 0;
+  padding: .34em .7em;
+  border-radius: .45em;
+  background: var(--ca-card);
+}
+
+.ca-stat-label {
+  display: block;
+  font-size: .72em;
+  color: var(--ca-dim);
+}
+
+.ca-stat-value {
+  display: block;
+  margin-top: .05em;
+  font-size: 1.05em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ca-stat-value.ca-warn {
+  color: var(--ca-warn);
+}
+
+/* 语音协作正常（让路中 / 可播报）用强调色，只有"不让路"是白字。 */
+.ca-stat-value.ca-ok {
+  color: var(--ca-accent);
+}
+
+/* ---------- 操作 ---------- */
+
+.ca-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: .6em;
+  margin-top: .6em;
+}
+
+/* 三档层级：primary 白底深字 / 普通按钮浅底 / ghost 纯描边。
+   暂停播报是主操作，用白底；绿色只留给状态和路线，不当按钮底色。 */
+.ca-btn {
+  appearance: none;
+  min-height: 2.5em;
+  padding: 0 1em;
+  border: 1px solid var(--ca-line);
+  border-radius: .45em;
+  font: inherit;
+  font-size: .9em;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--ca-fg);
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ca-btn:hover {
+  background: var(--ca-card);
+}
+
+.ca-btn.ghost {
+  color: var(--ca-dim);
+  background: transparent;
+}
+
+.ca-btn.ghost:hover {
+  color: var(--ca-fg);
+  background: var(--ca-card);
+}
+
+/* 唯一实心按钮：白底深字，全屏只此一处高亮度色块。 */
+.ca-btn.primary {
+  border-color: transparent;
+  color: #1f1f1f;
+  background: #ffffff;
+}
+
+.ca-btn.primary:hover {
+  background: #e6e6e6;
+}
+
+.ca-btn:active {
+  transform: translateY(1px);
+  filter: brightness(.94);
+}
+
+.ca-btn:focus-visible,
+.ca-gear:focus-visible {
+  outline: 2px solid var(--ca-accent);
+  outline-offset: 2px;
+}
+
+.ca-btn[disabled] {
+  opacity: .42;
+  cursor: default;
+}
+
+.ca-btn[disabled]:hover {
+  background: transparent;
+}
+
+/* ---------- 设置 ---------- */
+
+/* 覆盖整块应用面板：打开设置时不再把正文顶高、也不再需要滚动找齿轮。
+   内容按「声音 / 播报 / 显示」三段分组，单列居中。 */
+.ca-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: block;
+  padding: clamp(14px, 1.8vmin, 26px) clamp(20px, 2.6vmin, 34px);
+  overflow: auto;
+  background: var(--ca-bg);
+}
+
+.ca-settings[hidden] {
+  display: none;
+}
+
+.ca-settings-inner {
+  max-width: 820px;
+  margin: 0 auto;
+}
+
+.ca-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8em;
+  padding-bottom: .5em;
+  border-bottom: 1px solid var(--ca-line);
+}
+
+.ca-settings-title {
+  margin: 0;
+  font-size: 1.05em;
+  font-weight: 600;
+}
+
+.ca-group-title {
+  margin: .7em 0 .1em;
+  font-size: .6em;
+  font-weight: 600;
+  letter-spacing: .12em;
+  color: var(--ca-dim);
+}
+
+.ca-row {
+  padding: .45em 0;
+  border-bottom: 1px solid var(--ca-line);
+}
+
+.ca-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.ca-row-main {
+  display: flex;
+  align-items: center;
+  gap: .7em;
+  min-height: 1.6em;
+}
+
+.ca-row-label {
+  flex: 0 0 var(--ca-label-col);
+  font-size: .78em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 说明缩进到控件起点，和上面的标签分栏对齐。 */
+.ca-row-hint {
+  display: block;
+  margin: .1em 0 0 calc(var(--ca-label-col) + .7em);
+  font-size: .62em;
+  line-height: 1.4;
+  color: var(--ca-dim);
+}
+
+/* 滑块右侧的实时数值：拖动过程中就变，不用松手才知道设了多少。 */
+.ca-row-value {
+  flex: 0 0 3.6em;
+  text-align: right;
+  font-size: .78em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ca-range {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 1.3em;
+  margin: 0;
+  accent-color: var(--ca-accent);
+}
+
+.ca-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: .3em .55em;
+  border-radius: .35em;
+  border: 1px solid var(--ca-line);
+  color: var(--ca-fg);
+  background: var(--ca-card);
+  font: inherit;
+  font-size: .78em;
+}
+
+/* 开关行：整行是 label，点文字也能切。 */
+.ca-row.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8em;
+  padding: .55em 0;
+  cursor: pointer;
+}
+
+.ca-row-text {
+  min-width: 0;
+}
+
+.ca-row.switch .ca-row-label {
+  display: block;
+  flex: none;
+}
+
+.ca-row.switch .ca-row-hint {
+  margin: .15em 0 0;
+}
+
+/* checkbox 画成开关：尺寸跟着基准字号长。 */
+.ca-check {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: 2.5em;
+  height: 1.45em;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--ca-line);
+  cursor: pointer;
+  transition: background .15s ease;
+}
+
+.ca-check::after {
+  content: "";
+  position: absolute;
+  top: .15em;
+  left: .15em;
+  width: 1.15em;
+  height: 1.15em;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform .15s ease, background .15s ease;
+}
+
+.ca-check:checked {
+  background: var(--ca-accent);
+}
+
+.ca-check:checked::after {
+  transform: translateX(1.05em);
+  background: #1f1f1f;
+}
+
+.ca-check:focus-visible {
+  outline: 2px solid var(--ca-accent);
+  outline-offset: 2px;
+}
+
+/* ---------- 仪表小条 ---------- */
+
+/* 仪表板是宿主自己的画布，尺寸由它定，所以这里不用 .ca-app 的 vmin 基准，
+   保持固定像素，免得在小仪表区里被放得溢出。
+   只放三样东西：状态点、下一站+站名、距离；进度只给读屏。 */
+.ca-hud {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 76vw;
+  padding: 10px 22px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: rgba(20, 20, 20, .86);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .28);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #ffffff;
+  font: 18px/1.2 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.ca-hud-dot {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #97c459;
+  box-shadow: 0 0 8px rgba(151, 196, 89, .8);
+}
+
+/* 进入提前播报距离：换琥珀色，等于"马上要开口"。 */
+.ca-hud.near .ca-hud-dot {
+  background: #e0a33a;
+  box-shadow: 0 0 8px rgba(224, 163, 58, .85);
+}
+
+.ca-hud-text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ca-hud-label {
+  flex: 0 0 auto;
+  font-size: 14px;
+  color: rgba(255, 255, 255, .62);
+}
+
+/* 站名过长先截站名，绝不把距离挤出小条。 */
+.ca-hud-name {
+  font-size: 21px;
+  font-weight: 600;
+  max-width: 11em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ca-hud-sep {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .34);
+}
+
+.ca-hud-dist {
+  flex: 0 0 auto;
+  font-size: 21px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 小屏兜底 ---------- */
+
+/* 高度不足 460px（宿主把面板压扁，或是小分辨率车机）时整体降一档。 */
+@media (max-height: 460px) {
+  .ca-app {
+    padding: 10px 18px;
+    font-size: 16px;
+  }
+
+  .ca-head {
+    padding-bottom: .4em;
+  }
+
+  .ca-body {
+    padding-top: .3em;
+  }
+
+  .ca-station {
+    font-size: clamp(28px, 7vmin, 48px);
+  }
+
+  .ca-dist {
+    font-size: clamp(40px, 10vmin, 70px);
+  }
+
+  .ca-track {
+    margin-top: .5em;
+    padding-bottom: 1.6em;
+  }
+
+  .ca-stat-value {
+    font-size: .95em;
+  }
+
+  .ca-btn {
+    min-height: 2.1em;
+    padding: 0 .7em;
+  }
+}
+
+@media (max-width: 700px) {
+  .ca-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

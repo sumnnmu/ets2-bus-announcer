@@ -1,0 +1,1602 @@
+// 纯逻辑用例：数据层 / 状态机 / 百步协作 / 片段编排。不依赖 DOM，也不依赖宿主。
+import assert from 'node:assert/strict';
+import { readTrip, tokenSlug, slugify, stageOf } from '../trip.js';
+import { createRealDistance, createTrack, sameRoute } from '../realdistance.js';
+import { createAnnouncer } from '../announcer.js';
+import { createBaibu } from '../baibu.js';
+import { createCities } from '../cities.js';
+import { sequenceFor } from '../audio.js';
+import { createPlaceNames, safePlacesUrl } from '../places.js';
+
+const SETTINGS = 'westplay.plugins.baibu.settings';
+const FEED = 'baibu-cluster';
+
+function makeState(overrides = {}) {
+  const distances = [5000, 3000, 1200, 0];
+  return {
+    telemetry: { paused: false, navigationDistance: 5000, navigationTime: 20 },
+    gameShown: true,
+    route: {
+      id: 'route-1',
+      nodes: distances.map((_, index) => ({ position: [index * 100, 0], forward: [1, 0] })),
+      distances,
+      heights: [0, 0, 0, 0],
+      coachStops: [2, 3],
+    },
+    routeNext: 0,
+    routeStops: [],
+    coach: { currentStage: 0, stageCount: 1, coachStops: [2, 3] },
+    schedule: {
+      stages: [
+        {
+          source: 'bus_stop.city.algeciras',
+          sourceName: '阿尔赫西拉斯',
+          target: 'bus_stop.city.olhao',
+          targetName: '奥良',
+          distance: 373,
+          travelled: 0,
+        },
+      ],
+    },
+    job: null,
+    ...overrides,
+  };
+}
+
+// ---------- 数据层 ----------
+
+assert.equal(tokenSlug('bus_stop.city.olhao'), 'olhao');
+assert.equal(tokenSlug('bus_stop.city.a_coruna'), 'a_coruna');
+assert.equal(tokenSlug(''), '');
+// 白名单：异常 token 带路径/查询/协议字符时拒绝，不能进入音频资源 URL
+assert.equal(tokenSlug('bus_stop.city.olhao/../../secret'), '');
+assert.equal(tokenSlug('bus_stop.city.a?x=1'), '');
+assert.equal(tokenSlug('bus_stop.city.a#b'), '');
+assert.equal(tokenSlug('bus_stop.city.olhao'), 'olhao');
+assert.equal(slugify('A Coruña'), 'a_coruna');
+
+const trip = readTrip(makeState());
+assert.ok(trip, '正常客运单应读出 trip');
+assert.equal(trip.metres, 3800, '5000 − 1200');
+assert.equal(trip.stopNode, 2);
+assert.equal(trip.stopIndex, 0);
+assert.equal(trip.stopCount, 2);
+assert.equal(trip.isLast, false);
+assert.equal(trip.slug, 'olhao');
+assert.equal(trip.name, '奥良');
+assert.equal(trip.stopsSource, 'route.coachStops');
+assert.equal(trip.stageIndex, 0);
+assert.equal(trip.stageCount, 1);
+
+// 目标已被走过：末站到站
+const passedState = makeState({ routeNext: 3 });
+passedState.route.coachStops = [2];
+passedState.coach.coachStops = [2];
+const passed = readTrip(passedState);
+assert.ok(passed);
+assert.equal(passed.passed, true);
+assert.equal(passed.metres, 0);
+assert.equal(passed.isLast, true);
+assert.equal(passed.stopIndex, 0);
+
+// 没有站表：退化为路线末端，只报终点
+const noStops = makeState();
+noStops.route.coachStops = undefined;
+noStops.coach = { currentStage: 0, stageCount: 1 };
+assert.ok(readTrip(noStops)?.fallback, '没有站表应标记 fallback');
+assert.equal(readTrip(noStops)?.stopNode, 3);
+assert.equal(readTrip(noStops)?.metres, 5000);
+
+// 货运：没有任何客运标记 → 不播
+const freight = makeState();
+freight.coach = undefined;
+freight.schedule = undefined;
+freight.route.coachStops = undefined;
+assert.equal(readTrip(freight), null);
+
+// 1.5.16：货运单若带空对象 coach:{}，也不能被误识别成直达客运单
+const emptyCoach = makeState();
+emptyCoach.coach = {};
+emptyCoach.schedule = undefined;
+emptyCoach.route.coachStops = undefined;
+assert.equal(readTrip(emptyCoach), null, '空对象 coach:{} 不算客运标记');
+
+// 暂停仍然是 trip，让界面能区分"暂停"和"没接单"
+const paused = readTrip(makeState({ telemetry: { paused: true } }));
+assert.ok(paused);
+assert.equal(paused.paused, true);
+
+// 没有路线数据 → null
+assert.equal(readTrip(makeState({ route: null })), null);
+assert.equal(stageOf(makeState())?.targetName, '奥良');
+
+// ---------- 片段编排 ----------
+
+assert.deepEqual(sequenceFor('approaching', 'olhao'), [
+  'audio/parts/approaching.before.ogg',
+  'audio/stations/olhao.ogg',
+  'audio/parts/approaching.after.ogg',
+]);
+assert.deepEqual(sequenceFor('approaching', 'olhao', { brief: true }), ['audio/stations/olhao.ogg'], '精简版只播站名');
+assert.deepEqual(sequenceFor('next', '', { brief: true }), ['audio/parts/next.after.ogg'], '没有站名时精简版留给尾句');
+assert.deepEqual(
+  sequenceFor('next', '../evil'),
+  ['audio/parts/next.before.ogg', 'audio/parts/next.after.ogg'],
+  '异常 slug 不得进入站名音频路径',
+);
+
+// ---------- 状态机 ----------
+
+let now = 10_000;
+const spoken = [];
+let verdict = { yield: false, reason: 'clear' };
+const announcer = createAnnouncer({
+  speak: (kind, name) => {
+    spoken.push({ kind, ...name });
+  },
+  shouldYield: () => verdict,
+  now: () => now,
+  minGapMs: 1500,
+  approachMetres: 600,
+});
+
+announcer.tick(trip);
+assert.equal(spoken.length, 1, '第一帧应报 next');
+assert.equal(spoken[0].kind, 'next');
+assert.equal(spoken[0].slug, 'olhao');
+
+announcer.tick(trip);
+assert.equal(spoken.length, 1, '同一站同一类不重复');
+
+now += 2000;
+announcer.tick({ ...trip, metres: 500 });
+assert.equal(spoken.length, 2, '进入 600 m 应报 approaching');
+assert.equal(spoken[1].kind, 'approaching');
+
+now += 2000;
+announcer.tick({ ...trip, metres: 20, stopNode: 3, stopIndex: 1, isLast: true });
+assert.equal(spoken.length, 3);
+assert.equal(spoken[2].kind, 'finish');
+
+// 换单：同一站号也要重新播
+const other = { ...trip, routeId: 'route-2' };
+now += 2000;
+const announcer2 = createAnnouncer({
+  speak: (kind) => spoken.push({ kind }),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+});
+announcer2.tick(other);
+announcer2.tick(readTrip(makeState({ route: { ...makeState().route, id: 'route-3' } })));
+assert.equal(spoken.at(-1).kind, 'next');
+
+// ---------- 没有中间站时别编"即将到达"（实机 13:48） ----------
+
+// 宿主只给 route.end：stopCount=1、fallback、距 179793 m，`metres` 是到终点的距离。
+// 旧代码换站那一刻不看距离就报"即将到达终点站"——179 km 外说这话是错的，
+// 而且它和欢迎语前后脚撞在一起（13:48:02.040 welcome → 02.375 terminal_soon）。
+now = 8000;
+const thinPlayed = [];
+const thinLogs = [];
+const thinAnnouncer = createAnnouncer({
+  speak: (kind) => thinPlayed.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+  log: (line) => thinLogs.push(line),
+  welcome: true,
+});
+const thin = {
+  ...trip,
+  fallback: true,
+  stopsSource: 'route.end',
+  stopCount: 1,
+  stopIndex: 0,
+  isLast: true,
+  metres: 179793,
+};
+thinAnnouncer.tick(thin);
+assert.deepEqual(thinPlayed, ['welcome'], '179 km 外只寒暄，不说"即将到达终点站"');
+assert.ok(
+  thinLogs.some((line) => line.includes('直达单')),
+  '缺站表要留一行说明，便于复盘',
+);
+
+// 进入提前量才报"即将到达终点站"（36 km/h → 提前量 250 m）
+now += 6000;
+thinAnnouncer.tick({ ...thin, metres: 500, speed: 10 });
+assert.ok(!thinPlayed.includes('terminal_soon'), '500 m 还早（36 km/h 下提前量 250 m）');
+thinAnnouncer.tick({ ...thin, metres: 200, speed: 10 });
+assert.ok(thinPlayed.includes('terminal_soon'), '进 250 m 才报');
+assert.equal(thinPlayed.filter((k) => k === 'terminal_soon').length, 1, '只报一次');
+
+// 停稳了报到站
+now += 3000;
+thinAnnouncer.tick({ ...thin, metres: 20, speed: 0 });
+assert.ok(thinPlayed.includes('finish'), '停稳报到站');
+
+// 多站单：换站时还在远处，同样不该马上报"下一站"
+now = 30_000;
+const farOrder = [];
+const farAnnouncer = createAnnouncer({
+  speak: (kind) => farOrder.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+});
+farAnnouncer.tick({ ...trip, metres: 40_000, stopCount: 6, stopIndex: 0 });
+assert.deepEqual(farOrder, ['next'], '下一站是线路信息，多远都要说');
+now += 2500;
+farAnnouncer.tick({ ...trip, metres: 400, stopCount: 6, stopIndex: 0 });
+assert.deepEqual(farOrder, ['next', 'approaching'], '进入提前量再补一句"即将到站"');
+
+// 欢迎语不能被切在半句上：实机 13:48:02.040 welcome，02.375 就被 terminal_soon 顶掉
+now = 9000;
+const welcomeOrder = [];
+const welcomeAnnouncer = createAnnouncer({
+  speak: (kind) => welcomeOrder.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+  welcome: true,
+});
+welcomeAnnouncer.tick({ ...trip, metres: 5000, stopCount: 6 });
+assert.deepEqual(welcomeOrder, ['welcome']);
+now += 300;
+welcomeAnnouncer.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 400, stopCount: 6 });
+assert.deepEqual(welcomeOrder, ['welcome'], '刚开口 0.3 秒，谁来都不许插队');
+now += 4000;
+welcomeAnnouncer.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 400, stopCount: 6 });
+assert.deepEqual(welcomeOrder, ['welcome'], '4.3 秒还没说完"开往 X"，继续等');
+now += 1000;
+welcomeAnnouncer.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 400, stopCount: 6 });
+assert.deepEqual(welcomeOrder, ['welcome', 'terminal_soon'], '5.3 秒说完整句才让位');
+
+// 欢迎语报的是终点站，不是出发站（实机里 welcome 说 vigo、到站说 a_coruna）
+now = 20_000;
+const welcomeNamed = [];
+const nameAnnouncer = createAnnouncer({
+  speak: (kind, name) => welcomeNamed.push({ kind, slug: name.slug, name: name.name }),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+  welcome: true,
+});
+nameAnnouncer.tick({ ...trip, metres: 5000, stopCount: 6 });
+assert.equal(welcomeNamed[0].slug, 'olhao', '欢迎语报终点站 olhao，不是出发站 algeciras');
+assert.equal(welcomeNamed[0].name, '奥良');
+
+// ---------- 播报时机：按车速算提前量、到站要停稳 ----------
+
+// 提前量：有车速就按 25 秒算，再用设置封顶（30 km/h 时 600 m 太早，会提前 72 秒说话）
+now = 5000;
+const bySpeed = [];
+const speeder = createAnnouncer({
+  speak: (kind) => bySpeed.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+  approachMetres: 600,
+});
+speeder.tick({ ...trip, metres: 3000, speed: 25 });
+assert.deepEqual(bySpeed, ['next']);
+now += 5000;
+speeder.tick({ ...trip, metres: 400, speed: 8 });
+assert.deepEqual(bySpeed, ['next'], '30 km/h 时 400 m 还太早（约 50 秒）');
+now += 5000;
+speeder.tick({ ...trip, metres: 240, speed: 8 });
+assert.deepEqual(bySpeed, ['next', 'approaching'], '进入 250 m（约 30 秒）才报');
+
+// 到站要停稳：40 m 处还开 20 km/h，不喊"到站"
+now = 6000;
+const atStop = [];
+const stopper = createAnnouncer({
+  speak: (kind) => atStop.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+});
+stopper.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 300, speed: 6 });
+// 21.6 km/h 下 300 m 还有 50 秒，不进 250 m 的提前量，所以先不吭声
+assert.deepEqual(atStop, [], '离终点 50 秒时不预报');
+now += 3000;
+stopper.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 40, speed: 6 });
+assert.ok(!atStop.includes('finish'), '还在跑，不报到站');
+now += 3000;
+stopper.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 40, speed: 0.3 });
+assert.ok(atStop.includes('finish'), '停稳才报到站');
+
+// 接上任务时已经贴站了：直接报"即将到站"，不先报一遍"下一站"再报一遍
+now = 7000;
+const lateJoin = [];
+const lateAnnouncer = createAnnouncer({
+  speak: (kind) => lateJoin.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+});
+lateAnnouncer.tick({ ...trip, metres: 300 });
+assert.deepEqual(lateJoin, ['approaching'], '省掉重复的"下一站"');
+
+// ---------- 让路：等它说完，但有上限；压不压缩看余量 ----------
+
+// 上限 8 秒，期间每 250 ms 重试，满了才照播
+now = 10_000;
+verdict = { yield: true, reason: 'baibu-turn' };
+const waited = [];
+const waiter = createAnnouncer({
+  speak: (kind, name) => waited.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+waiter.tick(trip);
+assert.equal(waited.length, 0, '让路期间不播');
+now += 5000;
+waiter.tick(trip);
+assert.equal(waited.length, 0, '5 秒时还得等——旧版 3 秒就照播，必然撞车');
+now += 3000;
+waiter.tick(trip);
+assert.equal(waited.length, 1, '超过 8 秒照播');
+assert.equal(waiter.view.yield, 'timeout');
+assert.equal(waited[0].form, 'full', '没有速度信息就完整播，不因为"等久了"砍内容');
+
+// 它一安静就立刻播，不等满
+now = 20_000;
+const quick = [];
+verdict = { yield: true, reason: 'baibu-turn' };
+const waiter2 = createAnnouncer({
+  speak: (kind, name) => quick.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+waiter2.tick(trip);
+now += 1000;
+verdict = { yield: false, reason: 'baibu-clear' };
+waiter2.tick(trip);
+assert.deepEqual(quick, [{ kind: 'next', form: 'full' }], '一安静就播，不补满 8 秒');
+
+// 排队 3.5 秒不再自动缩水。
+// 实机 14:05 就是这样：距终点 499 m、还有三十多秒，只因等了 3.8 秒就被压成一声站名。
+now = 30_000;
+const briefs = [];
+verdict = { yield: true, reason: 'baibu-turn' };
+const waiter3 = createAnnouncer({
+  speak: (kind, name) => briefs.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+waiter3.tick(trip);
+now += 3500;
+verdict = { yield: false, reason: 'baibu-clear' };
+waiter3.tick(trip);
+assert.equal(briefs.length, 1);
+assert.equal(briefs[0].form, 'full', '等 3.5 秒不该自己砍内容——压缩要看还来不来得及');
+
+// 余量够：距终点 320 m、车速 14 m/s（约 23 秒）→ 完整播（14:05 那单本该如此）
+now = 40_000;
+const roomyStop = [];
+const waiterR = createAnnouncer({
+  speak: (kind, name) => roomyStop.push({ kind, form: name.form }),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+});
+waiterR.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 320, speed: 14 });
+assert.deepEqual(roomyStop, [{ kind: 'terminal_soon', form: 'full' }], '23 秒余量，完整说');
+
+// 余量紧：距站 200 m、车速 25 m/s（8 秒）→ 核心形态
+now = 50_000;
+const tight = [];
+const waiterT = createAnnouncer({
+  speak: (kind, name) => tight.push({ kind, form: name.form }),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+});
+waiterT.tick({ ...trip, metres: 200, speed: 25 });
+assert.deepEqual(
+  tight,
+  [{ kind: 'approaching', form: 'core' }],
+  '8 秒余量：去掉尾段，保住"即将到站 + 站名"',
+);
+
+// 前进预判：它 2 秒后开口、approaching 完整要 9.7 秒 → 不再压成光站名，改核心句（撞上就暂挂让位）
+now = 35_000;
+const foreseen = [];
+verdict = { yield: false, reason: 'baibu-clear', nextIn: 2000 };
+const waiterF = createAnnouncer({
+  speak: (kind, name) => foreseen.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+waiterF.tick(trip);
+now += 2000;
+waiterF.tick({ ...trip, metres: 500 });
+assert.deepEqual(
+  foreseen,
+  [
+    { kind: 'next', form: 'full' },
+    { kind: 'approaching', form: 'core' },
+  ],
+  '它快开口时 approaching 至少说"各位旅客，车辆即将到达 + 站名"，不只报站名',
+);
+
+// 反过来：它 12 秒后才开口，9.7 秒说得完 → 完整播
+now = 36_000;
+const roomy = [];
+verdict = { yield: false, reason: 'baibu-clear', nextIn: 12000 };
+const waiterG = createAnnouncer({
+  speak: (kind, name) => roomy.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+waiterG.tick(trip);
+now += 2000;
+waiterG.tick({ ...trip, metres: 500 });
+assert.equal(roomy.at(-1).kind, 'approaching');
+assert.equal(roomy.at(-1).form, 'full', '来得及说完就完整播');
+
+// approaching 过期：目标站已经换了就不再播
+now = 40_000;
+const stale = [];
+const staleLogs = [];
+verdict = { yield: false, reason: 'clear' };
+const waiter4 = createAnnouncer({
+  speak: (kind) => stale.push(kind),
+  shouldYield: () => verdict,
+  now: () => now,
+  log: (message) => staleLogs.push(message),
+});
+waiter4.tick(trip);
+now += 2000;
+verdict = { yield: true, reason: 'baibu-turn' };
+waiter4.tick({ ...trip, metres: 500 });
+now += 1000;
+verdict = { yield: false, reason: 'baibu-clear' };
+waiter4.tick({ ...trip, metres: 400, stopNode: 3, stopIndex: 1, isLast: true });
+assert.ok(!stale.includes('approaching'), '过期就不再报"即将到站"');
+assert.ok(
+  staleLogs.some((line) => line.includes('替换') && line.includes('approaching')),
+  '被更急的播报顶掉要留日志，便于复盘',
+);
+
+// （旧的「finish 排队过期」用例已删：A 之下到站不排队、不等待，这个场景不存在了）
+
+// 到站优先（A 的修正版）：百步在报"已到达目的地"时先等它说完（≤4 秒），然后只播核心句。
+// 两条一起说"到了"是最刺耳的重叠；但也不像转向那样等满 8 秒。
+now = 60_000;
+const arrive = [];
+const arriveLogs = [];
+verdict = { yield: true, reason: 'baibu-arrive', nextIn: 300 };
+const waiter6 = createAnnouncer({
+  speak: (kind, name) => arrive.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+  log: (message) => arriveLogs.push(message),
+});
+waiter6.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 20 });
+assert.deepEqual(arrive, [], '它在报到达，先等它说完');
+assert.equal(waiter6.view.yield, 'baibu-arrive', '状态显示在等到达提示');
+now += 4500;
+waiter6.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 20 });
+assert.deepEqual(arrive, [{ kind: 'finish', form: 'core' }], '4.5 秒照播，只说"已到达 + 站名"');
+assert.ok(
+  arriveLogs.some((line) => line.includes('播报 finish') && line.includes('让路=finish-first')),
+  '日志要能看出这一条没有被转向等满 8 秒',
+);
+
+// 到站过后再 tick 也不会重复播
+now += 1000;
+waiter6.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 20 });
+assert.equal(arrive.length, 1, '同一站到站只播一次');
+
+// 暂停：不播，并通知停声
+let silenced = 0;
+const silent = createAnnouncer({
+  speak: () => {},
+  onSilence: () => {
+    silenced += 1;
+  },
+  now: () => now,
+});
+silent.tick(trip);
+silent.tick({ ...trip, paused: true });
+assert.ok(silenced >= 1, '暂停应停掉当前声音');
+
+// ---------- 到站尾段：整段说或整段跳过（不中途切） ----------
+
+assert.deepEqual(sequenceFor('finish', 'vigo'), [
+  'audio/parts/finish.before.ogg',
+  'audio/stations/vigo.ogg',
+  'audio/parts/finish.after.ogg',
+]);
+assert.deepEqual(
+  sequenceFor('finish', 'vigo', { tail: false }),
+  ['audio/parts/finish.before.ogg', 'audio/stations/vigo.ogg'],
+  '尾段跳过时只播提示和站名，不留半句',
+);
+
+// ---------- 播报之间不互相腰斩 ----------
+
+// 上一条还在播，下一条等它播完再开口（而不是 1.5 秒就切）
+now = 70_000;
+const queue = [];
+verdict = { yield: false, reason: 'clear' };
+const waiterH = createAnnouncer({
+  speak: (kind) => queue.push(kind),
+  shouldYield: () => verdict,
+  now: () => now,
+  durationOf: (kind) => (kind === 'next' ? 1800 : 9700),
+});
+waiterH.tick(trip);
+assert.deepEqual(queue, ['next']);
+now += 1500;
+waiterH.tick({ ...trip, metres: 500 });
+assert.deepEqual(queue, ['next'], '上一条还在播，不切它');
+now += 500;
+waiterH.tick({ ...trip, metres: 500 });
+assert.deepEqual(queue, ['next', 'approaching'], '等它播完再接，不叠');
+
+// 但更急的可以插队：到站不用排队等 next 播完
+now = 80_000;
+const cutIn = [];
+const waiterI = createAnnouncer({
+  speak: (kind) => cutIn.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+  durationOf: (kind) => (kind === 'next' ? 1800 : 13100),
+});
+waiterI.tick(trip);
+now += 800;
+waiterI.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 20 });
+assert.deepEqual(cutIn, ['next', 'finish'], '到站比下一站急，可以插队');
+
+// 欢迎语整单只播一次：换段（stageCount 变）不再寒暄第二遍 24 秒
+now = 90_000;
+const welcome = [];
+const waiterJ = createAnnouncer({
+  speak: (kind) => welcome.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+  welcome: true,
+  durationOf: (kind) => (kind === 'welcome' ? 24100 : 1800),
+});
+waiterJ.tick(trip);
+assert.equal(welcome[0], 'welcome');
+now += 25_000;
+waiterJ.tick({ ...trip, stageCount: 2 });
+assert.equal(welcome.filter((kind) => kind === 'welcome').length, 1, '换段不再寒暄第二遍');
+
+// ---------- 百步：预测它什么时候在说话 ----------
+
+const store = new Map();
+const read = (key) => store.get(key) ?? null;
+let clock = 1000;
+const baibu = createBaibu({ read, now: () => clock });
+
+assert.equal(baibu.speaking().busy, false, '没有任何数据 → 不占麦');
+assert.equal(baibu.speaking().reason, 'baibu-no-feed', '读不到仪表数据就不占麦');
+assert.equal(baibu.active(), false, '没装百步（无仪表、无事实信号）→ 不算在跑');
+assert.equal(baibu.detected(), false, '完全没见过百步的键 → 视为未安装');
+
+store.set(SETTINGS, JSON.stringify({ voice: false }));
+store.set(FEED, JSON.stringify({ at: 1000, route: true, turn: 'left', distance: 200, speed: 50 }));
+assert.equal(baibu.speaking().busy, false, '百步语音关着就不占麦');
+assert.equal(baibu.speaking().reason, 'baibu-voice-off');
+
+// 关键：百步从没改过设置就没有这个键，它的默认值是"开"——不能当成关着，否则永远不让路
+store.delete(SETTINGS);
+clock += 5000;
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 200, speed: 50 }));
+assert.equal(baibu.active(), true, '有新鲜仪表数据 → 百步在跑');
+assert.equal(baibu.detected(), true, '有百步键 → 已检测到');
+assert.equal(baibu.speaking().busy, true, '设置读不到 → 按默认「开」处理，照常让路');
+
+store.set(SETTINGS, JSON.stringify({ voice: true }));
+clock += 8000;
+
+// 车速已知：按剩余秒数落在它的播报时机上（far 40 / near 14 / now 4）
+// 换个路口（junction.key 变）会重置采样，等价于"刚驶入这条路"的第一帧。
+store.set(
+  FEED,
+  JSON.stringify({ at: clock, route: true, turn: 'left', junction: { key: 'route-1:4' }, distance: 200, speed: 50 }),
+);
+assert.equal(baibu.speaking().busy, true, '200 m @ 50 km/h ≈ 14 秒，正是它报近路口的时候');
+assert.ok(baibu.speaking().until - clock >= 5000, '要给够它说完一句话的时间');
+
+// 话说完就松口，不是一直占着
+clock += 8000;
+assert.equal(baibu.speaking().busy, false, '超时后自动松口');
+
+// 跨过 40 秒窗口（从没进窗口到进窗口）
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 700, speed: 50 }));
+assert.equal(baibu.speaking().busy, false, '700 m @ 50 km/h ≈ 50 秒，还没到 40 秒窗口');
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 540, speed: 50 }));
+assert.equal(baibu.speaking().busy, true, '跨过 40 秒窗口 → 它开始报"前方五百米"');
+
+clock += 8000;
+
+// 变道提示
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 2000, speed: 50, change: { side: 'left', lanes: 1 } }));
+assert.equal(baibu.speaking().busy, true, '变道提示也要让路');
+assert.equal(baibu.speaking().reason, 'baibu-change');
+
+// change 是状态不是事件：同一次变道一直挂着，不能每 250 ms 续一次（那就变成全程占麦）
+clock += 5000;
+store.set(
+  FEED,
+  JSON.stringify({ at: clock, route: true, turn: 'left', distance: 2000, speed: 50, change: { side: 'left', lanes: 1 } }),
+);
+assert.equal(baibu.speaking().busy, false, '同一次变道挂着不算一直在说话');
+store.set(
+  FEED,
+  JSON.stringify({ at: clock, route: true, turn: 'left', distance: 2000, speed: 50, change: { side: 'right', lanes: 2 } }),
+);
+assert.equal(baibu.speaking().busy, true, '换成另一种变道要重新让路');
+
+clock += 5000;
+// 空闲：distance 为 0 时不能一直算占麦
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 0, speed: 50 }));
+assert.equal(baibu.speaking().busy, false, '空闲 distance=0 不应占麦');
+
+// 车速缺失：退回旧的距离判定
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 120 }));
+assert.equal(baibu.speaking().busy, true, '没有车速时用 250 m 兜底');
+clock += 5000;
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 800 }));
+assert.equal(baibu.speaking().busy, false, '离路口远就不让');
+
+// 到达目的地：单独一种理由，好让报站做语义去重
+clock += 20_000;
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'arrive', distance: 55, speed: 50 }));
+assert.equal(baibu.speaking().reason, 'baibu-arrive', '到达也算占麦，但理由要能区分');
+
+// 数据过期不算
+clock += 60_000;
+assert.equal(baibu.speaking().busy, false, '过期数据不算');
+assert.equal(baibu.speaking().reason, 'baibu-no-feed');
+
+// 向后兼容：shouldYield 仍是 {yield, reason}
+store.set(SETTINGS, JSON.stringify({ voice: true }));
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 200, speed: 50 }));
+assert.deepEqual(
+  { yield: baibu.shouldYield().yield, reason: baibu.shouldYield().reason },
+  { yield: true, reason: 'baibu-turn' },
+);
+assert.equal(baibu.label(), '开');
+assert.equal(baibu.road(), null, '这一帧没有 towards，就没有路段名');
+
+console.log('model.test.mjs 全部通过');
+
+// ---------- 没有车速时退回距离判定：只认边沿，不能每 tick 续 ----------
+
+// 实机 18:38：车停着（speed=0 → 算不出秒数），后退回距离判定。
+// 旧代码每 250 ms 都 hold(4 s)，让路永远不结束——"让路开始 · baibu-turn · 它下一句 未知"之后
+// 再没有"让路结束"，所有播报都被无限推迟。
+clock += 10_000;
+store.set(SETTINGS, JSON.stringify({ voice: true }));
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 50, speed: 0 }));
+assert.equal(baibu.speaking().busy, true, '停在路口前 50 m：第一次判它可能要说话');
+
+clock += 5000;
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 50, speed: 0 }));
+assert.equal(baibu.speaking().busy, false, '数据没变就不该一直占麦——5 秒后该让出来');
+
+// 车真的动起来、重新进入范围，才再算一次
+clock += 5000;
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'left', distance: 50, speed: 10 }));
+assert.equal(baibu.speaking().busy, false, '速度回来了，按秒数窗口判（50 m @ 36 km/h = 5 秒，不在窗口）');
+
+// ---------- 终点：百步的到站提示不在秒数窗口里 ----------
+
+// `turn.arrive` 系列（前方 50/100/…/20 km 到达目的地、已到达目的地附近）是按距离报的，
+// 不走 40/14/4 秒窗口。旧代码看不见它，于是到站时以为"它不会说话"，
+// 播完整 13 秒，然后在半路撞上"已到达目的地附近"——实机 14:05 的终点就是这样。
+store.set(SETTINGS, JSON.stringify({ voice: true }));
+clock += 10_000;
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'arrive', distance: 100, speed: 20 }));
+assert.equal(baibu.speaking().busy, true, '250 m 内要到达了，它随时会报');
+assert.equal(baibu.speaking().reason, 'baibu-arrive');
+
+// 远处也挂着 arrive（20 km 外就可能是这个 turn），但不能全程占麦，否则我们永远说不了话
+clock += 10_000;
+store.set(FEED, JSON.stringify({ at: clock, route: true, turn: 'arrive', distance: 5000, speed: 20 }));
+assert.equal(baibu.speaking().busy, false, '离终点还远时 arrive 不该占麦');
+
+// 到站广播：它在报"已到达目的地"时先等它（最多 4 秒），然后只播核心句
+now = 60_000;
+const arriveOrder = [];
+verdict = { yield: true, reason: 'baibu-arrive' };
+const arriveWaiter = createAnnouncer({
+  speak: (kind, name) => arriveOrder.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+arriveWaiter.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 30, speed: 0 });
+assert.deepEqual(arriveOrder, [], '它在报到达，我们等 4 秒，不叠着说');
+now += 2000;
+arriveWaiter.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 30, speed: 0 });
+assert.deepEqual(arriveOrder, [], '2 秒时还在等');
+now += 2500;
+arriveWaiter.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 30, speed: 0 });
+assert.deepEqual(
+  arriveOrder,
+  [{ kind: 'finish', form: 'core' }],
+  '等到 4.5 秒照播，但只说"已到达 + 站名"（13 秒会盖住它的转向/到达话）',
+);
+
+// 周边安静时到站仍完整播
+now = 70_000;
+const quietOrder = [];
+verdict = { yield: false, reason: 'baibu-clear' };
+const quietStop = createAnnouncer({
+  speak: (kind, name) => quietOrder.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+quietStop.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 30, speed: 0 });
+assert.deepEqual(quietOrder, [{ kind: 'finish', form: 'full' }], '没人抢麦就完整说');
+
+// ---------- 站名兜底：没有 schedule 时用地图 places ----------
+
+{
+  const places = [
+    { at: [1, 2], city: 'A Coruña', kind: 'company' },
+    { at: [9, 9], city: 'Vigo', kind: 'city' },
+  ];
+  let fetchedTimes = 0;
+  const placeApi = {
+    map: {
+      current: () => ({ data: { places: 'places.json' } }),
+      fromLngLat: (lng, lat) => [lng * 1000, lat * 1000],
+    },
+  };
+  const placeNames = createPlaceNames(placeApi, {
+    fetch: () => {
+      fetchedTimes += 1;
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(places) });
+    },
+  });
+  assert.equal(placeNames.nearestCity(1000, 2000), '', '第一次还没载完，先返回空');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(placeNames.ready, true, 'places 拉完就绪');
+  assert.equal(placeNames.nearestCity(1050, 2010), 'A Coruña', '800 m 内取最近的城市名');
+  assert.equal(placeNames.nearestCity(9000, 9000), 'Vigo', '另一处也能取到');
+  assert.equal(placeNames.nearestCity(500000, 0), '', '太远的不认，免得认错城市');
+  assert.equal(fetchedTimes, 1, '同一份 places 只拉一次');
+  assert.equal(slugify(placeNames.nearestCity(1000, 2000)), 'a_coruna', '城市名转成音频文件名');
+}
+
+// ---------- 1.5.15：places 地址只允许同源 ----------
+
+assert.equal(safePlacesUrl('places.json'), 'places.json', '相对路径放行');
+assert.equal(safePlacesUrl('/plugins/baibu/places.json'), '/plugins/baibu/places.json', '同源根路径放行');
+assert.equal(
+  safePlacesUrl('https://host.local/plugins/baibu/places.json', 'https://host.local/ui/index.html'),
+  'https://host.local/plugins/baibu/places.json',
+  '同源绝对地址放行',
+);
+assert.equal(
+  safePlacesUrl('https://evil.example/places.json', 'https://host.local/ui/index.html'),
+  '',
+  '跨源绝对地址丢弃',
+);
+assert.equal(
+  safePlacesUrl('//evil.example/places.json', 'https://host.local/ui/index.html'),
+  '',
+  '协议相对地址丢弃',
+);
+assert.equal(safePlacesUrl('javascript:alert(1)', 'https://host.local/ui/index.html'), '', '危险协议丢弃');
+assert.equal(safePlacesUrl('https://evil.example/places.json'), '', '没有页面地址时拒绝绝对地址');
+assert.equal(safePlacesUrl('places\u0000.json'), '', '控制字符拒绝');
+
+{
+  let fetchedTimes = 0;
+  const remote = createPlaceNames(
+    { map: { current: () => ({ data: { places: 'https://evil.example/places.json' } }) } },
+    {
+      fetch: () => {
+        fetchedTimes += 1;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+      },
+    },
+  );
+  remote.warm();
+  remote.nearestCity(0, 0);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(fetchedTimes, 0, '跨源 places 地址不能发出请求');
+  assert.equal(remote.ready, false);
+}
+
+// ---------- 欢迎语等站名：最多 2 秒，站名一到就播 ----------
+
+now = 80_000;
+const waitName = [];
+verdict = { yield: false, reason: 'clear' };
+const nameWaiter = createAnnouncer({
+  speak: (kind, name) => waitName.push({ kind, slug: name.slug }),
+  shouldYield: () => verdict,
+  now: () => now,
+  welcome: true,
+});
+nameWaiter.tick({ ...trip, slug: '', name: '', metres: 5000, stopCount: 6 });
+assert.deepEqual(waitName, [], '站名还没到：先等');
+now += 1500;
+nameWaiter.tick({ ...trip, slug: 'gijon', name: '希洪', metres: 5000, stopCount: 6 });
+assert.deepEqual(waitName, [{ kind: 'welcome', slug: 'gijon' }], '站名一到立刻播，不等到 2 秒');
+
+now = 90_000;
+const noName = [];
+const nameTimeout = createAnnouncer({
+  speak: (kind, name) => noName.push({ kind, slug: name.slug }),
+  shouldYield: () => verdict,
+  now: () => now,
+  welcome: true,
+});
+nameTimeout.tick({ ...trip, slug: '', name: '', metres: 5000, stopCount: 6 });
+now += 2100;
+nameTimeout.tick({ ...trip, slug: '', name: '', metres: 5000, stopCount: 6 });
+assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播无站名版，不无限等');
+
+// ---------- places 存进 storage：下次启动不用先开地图页 ----------
+
+{
+  const saved = new Map();
+  const storage = {
+    get: (key, fallback) => (saved.has(key) ? saved.get(key) : fallback),
+    set: (key, value) => saved.set(key, value),
+  };
+  const mapApi = {
+    map: {
+      current: () => ({ data: { places: 'places.json' } }),
+      fromLngLat: (lng, lat) => [lng * 1000, lat * 1000],
+    },
+  };
+  const first = createPlaceNames(mapApi, {
+    storage,
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve([{ at: [1, 2], city: 'Gijón' }]) }),
+  });
+  first.warm();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(first.count, 1, '第一次拉到 1 处');
+  assert.ok(saved.has('placeNames'), '拉到的列表写进 storage');
+
+  // 第二次启动：地图页还没开（current() 为 null），但缓存能用
+  let fetchedAgain = 0;
+  const noMapApi = { map: { current: () => null, fromLngLat: () => [0, 0] } };
+  const second = createPlaceNames(noMapApi, {
+    storage,
+    fetch: () => {
+      fetchedAgain += 1;
+      return Promise.resolve({ ok: false });
+    },
+  });
+  assert.equal(second.nearestCity(1000, 2000), 'Gijón', '没开地图页也能反查到城市');
+  assert.equal(fetchedAgain, 0, '有缓存就不再拉');
+}
+
+// ---------- 坐标查城市：宿主不给站名表时（地图只给中文名）的正解 ----------
+
+// 实机 19:26 那单：schedule=null、job=null，站名只能靠地图反查，
+// 而地图 places 的 city 是本地化中文（"希洪"）→ slugify 成空串 → 对不上 gijon.ogg，
+// 播报只能哑着播"欢迎乘坐本班车"。改用基线坐标表（与 route.nodes 同一套坐标）查最近城市。
+{
+  const cities = createCities();
+  assert.equal(cities.count, 223, '坐标表只收 line 类型（客运站）');
+  assert.equal(cities.map, 'ets2-1.62');
+
+  // 实机日志里的终点节点坐标
+  const hit = cities.nearest(-70415.109375, 29052.77734375);
+  assert.equal(hit?.slug, 'gijon', '希洪的站点应查到 gijon');
+  assert.ok(hit.metres < 200, `站点离城市中心应只有几十米，实测 ${hit.metres} m`);
+
+  // 拉科鲁尼亚：另一次实机日志的终点
+  assert.equal(cities.nearest(-81781.53125, 26730.03125)?.slug, 'a_coruna');
+
+  // 不在基线上（没打补丁的地图 / 无效坐标）→ 宁可不报，也不报错城市
+  assert.equal(cities.nearest(Number.NaN, 0), null, '无效坐标不认');
+
+  // 传到 3 km 外仍能查到（客运站可能在城郊）
+  assert.equal(cities.nearest(-70482 + 3000, 29007)?.slug, 'gijon', '3 km 内仍算这个城市');
+  // 阈值可收紧：超出就放弃（换改过坐标的地图时靠这个不给出错误站名）
+  assert.equal(cities.nearest(-70482 + 120, 29007, 100), null, '超过阈值不猜');
+}
+
+// ---------- 语音协作协议 v1：事实优先于预测 ----------
+
+// 百步补丁把 player.busy 写进 wp-voice-busy。只要这个键新鲜，判定就完全以它为准：
+// 它说"我在说"就不开口，它说"我没说"就立刻能播——不再靠 40/14/4 秒窗口去猜。
+{
+  const BUSY = 'wp-voice-busy';
+  const UNTIL = 'wp-coach-until';
+  const bus = new Map();
+  let t = 50_000;
+  const busRead = (key) => bus.get(key) ?? null;
+  const voice = createBaibu({ read: busRead, now: () => t });
+
+  assert.equal(voice.shared(), false, '没有信号键 → 未启用协作');
+  assert.equal(voice.speaking().busy, false, '没有信号且没数据 → 不占麦');
+
+  bus.set(SETTINGS, JSON.stringify({ voice: true }));
+  // 仪表数据说"离路口还远"，但补丁说"我正在说"——事实优先。
+  bus.set(FEED, JSON.stringify({ at: t, route: true, turn: 'left', distance: 3000, speed: 50 }));
+  bus.set(BUSY, JSON.stringify({ v: 1, at: t, busy: true, queued: 1 }));
+  const talking = voice.speaking();
+  assert.equal(voice.shared(), true, '读到新鲜信号 → 协作已启用');
+  assert.equal(talking.busy, true, '它在说话，就算离路口很远也要让');
+  assert.equal(talking.reason, 'baibu-voice', '理由要能和预测区分开');
+  assert.equal(talking.nextIn, null, '正在说这一句时，"下一句何时开口"无从得知');
+
+  // 反过来：它在窗口边缘（预测会 hold），但补丁说"我已经闭嘴了"——立刻可播。
+  bus.set(FEED, JSON.stringify({ at: t, route: true, turn: 'left', distance: 300, speed: 50 }));
+  bus.set(BUSY, JSON.stringify({ v: 1, at: t, busy: false, queued: 0 }));
+  assert.equal(voice.speaking().busy, false, '它自己说闭嘴了，就不许再拿预测占麦');
+  assert.ok(
+    voice.speaking().nextIn > 7000,
+    '不忙时仍要保留预测的 nextIn：300 m @ 50 km/h ≈ 21.6 s，距 14 秒门槛还有约 7.6 s',
+  );
+
+  // 信号过期（补丁失效 / 百步停了）→ 退回预测，行为与 1.4.0 一致。
+  t += 2000;
+  bus.set(FEED, JSON.stringify({ at: t, route: true, turn: 'left', distance: 200, speed: 50 }));
+  const stale = voice.speaking();
+  assert.equal(voice.shared(), false, 'at 超过 1500 ms 不再算数');
+  assert.equal(stale.busy, true, '退回预测后，跨过窗口仍然让路');
+  assert.equal(stale.reason === 'baibu-voice', false, '过期信号不能冒充事实');
+
+  // 协议版本不符（旧补丁 + 新插件）→ 当作没有信号，只降级、不误判。
+  t += 100;
+  bus.set(BUSY, JSON.stringify({ v: 0, at: t, busy: true }));
+  assert.equal(voice.shared(), false, '协议版本不符按没有信号处理');
+  assert.equal(voice.speaking().reason === 'baibu-voice', false, '版本不符不能拿来判定');
+
+  // 我们这侧的牌子：补丁读的是 until，不是 at。
+  bus.set(UNTIL, JSON.stringify({ v: 1, at: t, until: t + 2600, kind: 'finish', form: 'core' }));
+  const left = JSON.parse(bus.get(UNTIL)).until - t;
+  assert.equal(left, 2600, '写出去的 until 是"还要说多久"的绝对时刻');
+}
+
+// ---------- 播报途中让位：只认 playing（真的在出声） ----------
+
+{
+  const BUSY = 'wp-voice-busy';
+  const bag = new Map();
+  let t = 90_000;
+  const voice = createBaibu({ read: (key) => bag.get(key) ?? null, now: () => t });
+  bag.set(SETTINGS, JSON.stringify({ voice: true }));
+
+  // 队列里有货（被我们礼貌推迟的提示）但没出声——不算，否则会来回抖
+  bag.set(BUSY, JSON.stringify({ v: 1, at: t, busy: true, playing: false, queued: 2 }));
+  assert.equal(voice.speakingNow(), false, '队列有货但没出声 → 不暂挂自己的播报');
+
+  // 真的在出声 → 让位
+  bag.set(BUSY, JSON.stringify({ v: 1, at: t, busy: true, playing: true, queued: 0 }));
+  assert.equal(voice.speakingNow(), true, '真的在出声 → 播报暂挂');
+
+  // 旧补丁（v2 及以前）没有 playing 字段 → 返回 false，不做动态让位，行为不变
+  bag.set(BUSY, JSON.stringify({ v: 1, at: t, busy: true, queued: 1 }));
+  assert.equal(voice.speakingNow(), false, '旧补丁没有 playing → 保持原行为');
+
+  // 信号过期 → false
+  bag.set(BUSY, JSON.stringify({ v: 1, at: t - 5000, busy: true, playing: true }));
+  assert.equal(voice.speakingNow(), false, '过期信号不算');
+}
+
+// ---------- 中途站不能说"终点站到了"（多段班次，实机 12-15 11:42） ----------
+//
+// 实机：段=2/3、站=1(route.coachStops)、站名=burgos，插件却播了
+//   播报 terminal_soon(站名) · burgos · 第 1/1 站
+//   播报 finish · burgos · 第 1/1 站     ← 音频是"各位旅客终点站……本次行程到此结束"
+// 根因：每一腿的站表只有 1 站（route.end/route.coachStops 兜底），isLast 恒为 true，
+// 于是把"本段终点"当成"整条线路终点"。是否真终点要看 stageIndex 是否最后一段。
+
+{
+  const mk = (collected) =>
+    createAnnouncer({
+      speak: (kind) => collected.push(kind),
+      shouldYield: () => ({ yield: false, reason: 'clear' }),
+      now: () => now,
+      durationOf: () => 0,
+    });
+  const multi = { ...trip, stopCount: 1, stopsSource: 'route.end', fallback: true, stopNode: 3, stopIndex: 0, isLast: true, stageCount: 3 };
+
+  // 第 2/3 段（中途站）：进提前量只能说"即将到站"，停稳也不能说"终点站到了"
+  now = 200_000;
+  const mid = [];
+  const a1 = mk(mid);
+  a1.tick({ ...multi, stageIndex: 1, metres: 200, speed: 11 });
+  assert.ok(mid.includes('approaching'), '中途站进提前量 → approaching（即将到站）');
+  assert.ok(!mid.includes('terminal_soon'), '中途站绝不能说"即将到达终点站"');
+  now += 5000;
+  a1.tick({ ...multi, stageIndex: 1, metres: 20, speed: 0 });
+  assert.ok(!mid.includes('finish'), '中途站停稳也不能说"终点站到了"');
+
+  // 最后一段（3/3）仍是正常终点：terminal_soon + finish
+  now = 210_000;
+  const end = [];
+  const a2 = mk(end);
+  a2.tick({ ...multi, stageIndex: 2, metres: 200, speed: 11 });
+  assert.ok(end.includes('terminal_soon'), '最后一段照常报"即将到达终点站"');
+  now += 5000;
+  a2.tick({ ...multi, stageIndex: 2, metres: 20, speed: 0 });
+  assert.ok(end.includes('finish'), '最后一段照常报"终点站到了"');
+
+  // 段信息拿不到（stageCount=0）时按旧行为当终点，别把真终点也吞了
+  now = 220_000;
+  const unknown = [];
+  const a3 = mk(unknown);
+  a3.tick({ ...multi, stageIndex: 0, stageCount: 0, metres: 200, speed: 11 });
+  assert.ok(unknown.includes('terminal_soon'), '段数未知 → 退回旧行为（当终点）');
+}
+
+// ---------- 中途到站播报 arrive（1.5.9 起前/尾句为克隆声：各位旅客 + 站名 + 到了，请带好…） ----------
+{
+  // 片段顺序：before + 站名 + after；core 去掉 after；name 只留站名
+  assert.deepEqual(sequenceFor('arrive', 'gijon', { form: 'full' }), [
+    'audio/parts/arrive.before.ogg',
+    'audio/stations/gijon.ogg',
+    'audio/parts/arrive.after.ogg',
+  ]);
+  assert.deepEqual(sequenceFor('arrive', 'gijon', { form: 'core' }), [
+    'audio/parts/arrive.before.ogg',
+    'audio/stations/gijon.ogg',
+  ]);
+  assert.deepEqual(sequenceFor('arrive', 'gijon', { form: 'name' }), ['audio/stations/gijon.ogg']);
+
+  const mk = (collected, yieldFn = () => ({ yield: false, reason: 'clear' })) =>
+    createAnnouncer({
+      speak: (kind, name) => collected.push({ kind, form: name.form }),
+      shouldYield: yieldFn,
+      now: () => now,
+      durationOf: (kind, form) =>
+        kind === 'arrive'
+          ? form === 'full'
+            ? 2600
+            : form === 'core'
+              ? 1900
+              : 700
+          : form === 'full'
+            ? 9000
+            : 3000,
+    });
+  const leg = {
+    ...trip,
+    stopCount: 1,
+    stopsSource: 'route.coachStops',
+    fallback: false,
+    stopNode: 3,
+    stopIndex: 0,
+    isLast: true,
+    stageCount: 3,
+  };
+
+  // 第 2/3 段（中途站）：提前量说 approaching，停稳说 arrive（完整形态），绝不是 finish
+  now = 300_000;
+  const mid = [];
+  const a1 = mk(mid);
+  a1.tick({ ...leg, stageIndex: 1, metres: 200, speed: 11 });
+  assert.deepEqual(mid.map((s) => s.kind), ['approaching'], '中途站 200 m 先说"即将到站"');
+  now += 10_000;
+  a1.tick({ ...leg, stageIndex: 1, metres: 20, speed: 0 });
+  assert.deepEqual(
+    mid.map((s) => s.kind),
+    ['approaching', 'arrive'],
+    '中途站停稳后报 arrive（"各位旅客 X 到了"），不是 finish',
+  );
+  assert.equal(mid[1].form, 'full', '安静时 arrive 说完整句，不砍半句');
+  now += 5_000;
+  a1.tick({ ...leg, stageIndex: 1, metres: 20, speed: 0 });
+  assert.equal(mid.filter((s) => s.kind === 'arrive').length, 1, '同一站 arrive 只报一次');
+
+  // 最后一段仍走 finish，不会被 arrive 顶掉
+  now = 320_000;
+  const end = [];
+  const a2 = mk(end);
+  a2.tick({ ...leg, stageIndex: 2, metres: 20, speed: 0 });
+  assert.deepEqual(end.map((s) => s.kind), ['finish'], '最后一段仍是 finish');
+  assert.equal(end[0].form, 'full');
+
+  // 再 1 秒百步就要开口：到站优先不精简，arrive 照样整句说（播放层暂挂让位）
+  now = 330_000;
+  const tight = [];
+  const a3 = mk(tight, () => ({ yield: true, reason: 'baibu-turn', nextIn: 1000 }));
+  a3.tick({ ...leg, stageIndex: 1, metres: 20, speed: 0 });
+  assert.deepEqual(tight.map((s) => s.kind), ['arrive']);
+  assert.equal(tight[0].form, 'full', '百步马上开口也不把 arrive 压成光站名');
+
+  // 到站优先：百步正在报"已到达目的地"时先等它，不叠着说"到了"
+  now = 340_000;
+  const wait = [];
+  const a4 = mk(wait, () => ({ yield: true, reason: 'baibu-arrive', nextIn: null }));
+  a4.tick({ ...leg, stageIndex: 1, metres: 20, speed: 0 });
+  assert.deepEqual(wait, [], '百步正在报到达：arrive 先不发');
+  now += 4200;
+  a4.tick({ ...leg, stageIndex: 1, metres: 20, speed: 0 });
+  assert.deepEqual(wait.map((s) => s.kind), ['arrive'], '最多等 4 秒后照播');
+
+  // 车直接开过中途站（数据跳变 passed）：也要说 arrive，而不是哑着过去
+  now = 350_000;
+  const run = [];
+  const a5 = mk(run);
+  a5.tick({ ...leg, stageIndex: 1, metres: 0, speed: 3, passed: true });
+  assert.deepEqual(run.map((s) => s.kind), ['arrive'], '过站未停稳 → 仍报 arrive');
+}
+
+// ---------- 真实公里数（realdistance.js + readTrip） ----------
+
+{
+  // 500 m 直线路线（地图几何），游戏 distances 放大 19 倍
+  const nodes = [{ position: [0, 0] }, { position: [1000, 0] }, { position: [3000, 0] }];
+  const route = {
+    id: 'real-1',
+    nodes,
+    paths: [],
+    distances: [57000, 38000, 0],
+    coachStops: [1, 2],
+  };
+  const state = (overrides = {}) => ({
+    telemetry: { paused: false, navigationDistance: 57000, navigationTime: 60, x: 500, z: 0 },
+    gameShown: true,
+    route,
+    routeNext: 0,
+    coach: { currentStage: 0, stageCount: 1, coachStops: [1, 2] },
+    schedule: { stages: [{ target: 'bus_stop.city.olhao', targetName: '奥良' }] },
+    ...overrides,
+  });
+
+  // 路线折线匹配：routeShown.route 是宿主的只读拷贝（不是同一对象），仍应认出来
+  const shownRoute = { ...route, nodes: nodes.map((node) => ({ position: node.position.slice() })) };
+  const map = { routeShown: { route: shownRoute, spans: [[[0, 0], [1000, 0], [3000, 0]]] }, data: { scale: 19 } };
+  const real = createRealDistance({ getMap: () => map });
+  assert.equal(sameRoute(map.routeShown, route), true, '节点相同的拷贝应视为同一路线');
+
+  const tripReal = readTrip(state(), real);
+  assert.equal(tripReal.stopNode, 1);
+  assert.equal(tripReal.gameMetres, 19000, '原始游戏米数保留在 gameMetres');
+  assert.equal(tripReal.metres, 500, '真实米数：到下一站节点沿折线 1000 − 车位置 500');
+  assert.equal(tripReal.metresSource, 'track');
+
+  // 车开到 900 m：剩 100 m；再开过节点（passed）→ 0
+  assert.equal(
+    readTrip(state({ telemetry: { ...state().telemetry, x: 900, z: 0 } }), real).metres,
+    100,
+    '沿折线实时扣减',
+  );
+  const passedRoute = { ...route, coachStops: [1] };
+  const passedTrip = readTrip(
+    state({
+      route: passedRoute,
+      routeNext: 2,
+      coach: { currentStage: 0, stageCount: 1, coachStops: [1] },
+      telemetry: { ...state().telemetry, x: 1500, z: 0 },
+    }),
+    real,
+  );
+  assert.equal(passedTrip.passed, true);
+  assert.equal(passedTrip.metres, 0, '过站后归零');
+  assert.equal(passedTrip.metresSource, 'passed');
+
+  // 节点坐标兼容 [x, y, z]（y 是高度）
+  const route3 = { ...route, nodes: [{ position: [0, 0, 0] }, { position: [1000, 5, 0] }, { position: [3000, 0, 0] }] };
+  const map3 = { ...map, routeShown: { ...map.routeShown, route: { ...shownRoute, nodes: route3.nodes } } };
+  assert.equal(
+    readTrip(state({ route: route3 }), createRealDistance({ getMap: () => map3 })).metres,
+    500,
+    '三元节点坐标取 x/z',
+  );
+
+  // 没有折线：回退到地图清单 scale（3800 / 19 = 200 m）
+  const noSpans = { data: { scale: 19 } };
+  const mapOnly = readTrip(makeState(), createRealDistance({ getMap: () => noSpans }));
+  assert.equal(mapOnly.gameMetres, 3800);
+  assert.equal(mapOnly.metres, 200, '游戏米数 ÷ 地图 scale');
+  assert.equal(mapOnly.metresSource, 'map');
+
+  // 折线属于别的路线：不能用，退回比例
+  const wrongMap = {
+    routeShown: { route: { ...shownRoute, id: 'other-route' }, spans: [[[0, 0], [1000, 0]]] },
+    data: { scale: 19 },
+  };
+  assert.equal(readTrip(makeState(), createRealDistance({ getMap: () => wrongMap })).metresSource, 'map');
+
+  // 行驶中实测比例优先于地图清单 scale（移动 100 m、导航剩 3800→1900 → 实测绘 19）
+  let x = 0;
+  let nav = 3800;
+  const measureState = () => {
+    const s = makeState();
+    s.telemetry = { ...s.telemetry, x, z: 0, navigationDistance: nav };
+    return s;
+  };
+  const measured = createRealDistance({ getMap: () => ({ data: { scale: 3 } }) });
+  assert.equal(readTrip(measureState(), measured).metresSource, 'map', '刚接单还没移动时用地图 scale');
+  x = 100;
+  nav = 1900;
+  const measuredTrip = readTrip(measureState(), measured);
+  assert.equal(measuredTrip.metresSource, 'scale', '开动 40 m 后用实测比例');
+  assert.equal(Math.round(measuredTrip.metres), 200, '3800 ÷ 19');
+  assert.equal(measured.scale(), 19);
+
+  // 宿主完全没有地图：保留原始游戏米数（旧行为，不猜 19）
+  const bareTrip = readTrip(makeState(), createRealDistance({ getMap: () => null }));
+  assert.equal(bareTrip.metres, 3800);
+  assert.equal(bareTrip.metresSource, 'game');
+
+  // 轨迹查询本身：沿线定位与节点里程
+  const track = createTrack([[[0, 0], [100, 0]], [[100, 0], [300, 100]]]);
+  assert.ok(Math.abs(track.length - (100 + Math.hypot(200, 100))) < 1e-6);
+  assert.equal(track.locate(50, 0), 50);
+  assert.ok(Math.abs(track.locate(50, 0) - 50) < 1e-6);
+  assert.equal(track.alongOf(100, 0), 100);
+  assert.equal(track.locate(50, 500), null, '偏离路线太远返回 null');
+}
+
+// ---------- 换段竞态：终点站不能提前播（实机 12-17 12:01:16） ----------
+//
+// 实机：段=2/3 在拉罗歇尔正常播 arrive（12:01:13）；12:01:16 宿主先把 stage 推进到 3/3
+// （站名变成南特），route 还是上一段旧路线、旧站节点已 passed/0 m，结果把上一段的中途站
+// 当成终点播了 finish（距=0m），实际离南特还有 53 km；0.3 秒后新路线才下发。
+{
+  const leg2Route = {
+    id: '',
+    nodes: [{ position: [0, 0] }, { position: [100, 0] }, { position: [200, 0] }],
+    paths: [],
+    distances: [100, 0, 0],
+    coachStops: [1],
+  };
+  const leg3Route = {
+    id: '',
+    nodes: [{ position: [100, 0] }, { position: [300, 0] }, { position: [500, 0] }],
+    paths: [],
+    distances: [3000, 1000, 0],
+  };
+  const stage = (slug, name) => ({ target: `bus_stop.city.${slug}`, targetName: name });
+  const legState = (route, currentStage, routeNext) => ({
+    telemetry: { paused: false, speed: 0, x: 100, z: 0 },
+    gameShown: true,
+    route,
+    routeNext,
+    coach: { currentStage, stageCount: 3, coachStops: route.coachStops },
+    schedule: { stages: [stage('a', 'A'), stage('larochelle', '拉罗歇尔'), stage('nantes', '南特')] },
+  });
+  const mk = (events) =>
+    createAnnouncer({
+      speak: (kind) => events.push(kind),
+      shouldYield: () => ({ yield: false, reason: 'clear' }),
+      now: () => now,
+      durationOf: () => 0,
+    });
+
+  now = 500_000;
+  const events = [];
+  const a = mk(events);
+  const atLarochelle = readTrip(legState(leg2Route, 1, 1));
+  assert.equal(atLarochelle.stageIndex, 1);
+  assert.equal(atLarochelle.metres, 0);
+  a.tick(atLarochelle);
+  assert.deepEqual(events, ['arrive'], '第 2/3 段停在拉罗歇尔 → arrive');
+
+  // 宿主先推进到第 3/3 段（站名已变南特），路线还是上一段旧路线（旧站已 passed）
+  now += 5000;
+  const stale = readTrip(legState(leg2Route, 2, 2));
+  assert.equal(stale.stageIndex, 2);
+  assert.equal(stale.name, '南特');
+  assert.equal(stale.routeKey, atLarochelle.routeKey, '旧路线指纹没变');
+  assert.equal(stale.passed, true);
+  a.tick(stale);
+  assert.deepEqual(events, ['arrive'], '路线还没换：不能把上一段的中途站当终点提前播 finish');
+
+  // 0.3 秒后新路线下发：南特段 3 km 外，未进提前量，不播
+  now += 1000;
+  const nantes = readTrip(legState(leg3Route, 2, 0));
+  assert.notEqual(nantes.routeKey, stale.routeKey, '新路线指纹应变化');
+  assert.equal(nantes.stopNode, 2);
+  a.tick({ ...nantes, speed: 15 });
+  assert.deepEqual(events, ['arrive'], '新路线到了、还在 3 km 外，不播');
+
+  // 进入提前量 → terminal_soon；停稳 → finish（新段的真终点照常播）
+  now += 5000;
+  a.tick({ ...nantes, metres: 200, speed: 11 });
+  assert.deepEqual(events, ['arrive', 'terminal_soon'], '最后一段进提前量才报终点预告');
+  now += 10_000;
+  a.tick({ ...nantes, metres: 20, speed: 0 });
+  assert.deepEqual(events, ['arrive', 'terminal_soon', 'finish'], '真到南特停稳才报 finish');
+
+  // 暂停在站上没播 arrive：恢复后遇到同一换段竞态，也不能补播 finish
+  now = 600_000;
+  const pausedEvents = [];
+  const b = mk(pausedEvents);
+  b.tick({ ...atLarochelle, paused: true });
+  assert.deepEqual(pausedEvents, []);
+  now += 3000;
+  b.tick(stale);
+  assert.deepEqual(pausedEvents, [], '暂停恢复后的旧路线残影同样不播 finish');
+  now += 5000;
+  b.tick({ ...nantes, metres: 200, speed: 11 });
+  assert.deepEqual(pausedEvents, ['terminal_soon'], '新段照常播报');
+}
+
+// ---------- 1.5.13：空 routeId 换段且同站号时，不能沿用上一段的去重键 ----------
+{
+  const legRoute = (firstX) => ({
+    id: '',
+    nodes: [{ position: [firstX, 0] }, { position: [firstX + 100, 0] }, { position: [firstX + 200, 0] }],
+    paths: [],
+    distances: [5000, 3000, 0],
+    coachStops: [1],
+  });
+  const stage = (slug, name) => ({ target: `bus_stop.city.${slug}`, targetName: name });
+  const legState = (route, currentStage) => ({
+    telemetry: { paused: false, speed: 10, x: route.nodes[0].position[0] },
+    gameShown: true,
+    route,
+    routeNext: 0,
+    coach: { currentStage, stageCount: 3, coachStops: route.coachStops },
+    schedule: { stages: [stage('a', 'A'), stage('b', 'B'), stage('c', 'C')] },
+  });
+  const mk = (events) =>
+    createAnnouncer({
+      speak: (kind) => events.push(kind),
+      shouldYield: () => ({ yield: false, reason: 'clear' }),
+      now: () => now,
+      durationOf: () => 0,
+    });
+
+  const r1 = legRoute(0);
+  const r2 = legRoute(1000);
+  now = 700_000;
+  const events = [];
+  const a = mk(events);
+  const near1 = readTrip(legState(r1, 0));
+  assert.equal(near1.routeId, '');
+  a.tick({ ...near1, isLast: false, metres: 200, speed: 10 });
+  now += 10_000;
+  a.tick({ ...near1, isLast: false, metres: 20, speed: 0 });
+  assert.deepEqual(events, ['approaching', 'arrive'], '第 1 段先 approaching 再 arrive');
+
+  // 第 2 段：route.id 仍是空串、站数仍为 1、站号仍为 1，只有路线指纹变了
+  now += 10_000;
+  const near2 = readTrip(legState(r2, 1));
+  assert.equal(near2.routeId, '');
+  assert.equal(near2.stopNode, near1.stopNode);
+  assert.equal(near2.stopCount, near1.stopCount);
+  assert.notEqual(near2.routeKey, near1.routeKey, '换段后路线指纹必须变化');
+  a.tick({ ...near2, isLast: false, metres: 5000, speed: 15 });
+  now += 10_000;
+  a.tick({ ...near2, isLast: false, metres: 200, speed: 8 });
+  now += 10_000;
+  a.tick({ ...near2, isLast: false, metres: 20, speed: 0 });
+  assert.deepEqual(
+    events,
+    ['approaching', 'arrive', 'next', 'approaching', 'arrive'],
+    '新一段必须清掉上一段同站号的去重键，照常播报（不能整段静默）',
+  );
+}
+
+// ---------- 1.5.14：行程结束后欢迎语状态重置；试听登记占麦 ----------
+{
+  now = 800_000;
+  const events = [];
+  const a = createAnnouncer({
+    speak: (kind) => events.push(kind),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 0,
+    welcome: true,
+  });
+  const order = {
+    ...trip,
+    routeId: '',
+    stageCount: 1,
+    stopCount: 1,
+    stopNode: 1,
+    stopIndex: 0,
+    isLast: false,
+    stageIndex: 0,
+    slug: 'olhao',
+    name: '奥良',
+    sourceName: '',
+    nameSource: 'stage',
+    metres: 5000,
+    speed: 10,
+    paused: false,
+    shown: true,
+    passed: false,
+    fallback: false,
+    stopsSource: 'route.coachStops',
+    navigationDistance: null,
+  };
+  a.tick(order);
+  assert.deepEqual(events, ['welcome'], '第一单播欢迎语');
+  now += 1000;
+  a.tick(null); // 行程结束
+  now += 1000;
+  a.tick(order);
+  assert.deepEqual(events, ['welcome', 'welcome'], '行程结束必须重置欢迎记录，下一单照常欢迎');
+}
+
+{
+  now = 900_000;
+  const events = [];
+  const a = createAnnouncer({
+    speak: (kind) => events.push(kind),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 9000,
+  });
+  await a.preview('next');
+  assert.deepEqual(events, ['next'], '试听直接播');
+  const base = {
+    ...trip,
+    stopNode: 2,
+    stopIndex: 0,
+    stopCount: 2,
+    isLast: false,
+    fallback: false,
+    stopsSource: 'route.coachStops',
+    stageIndex: 0,
+    stageCount: 1,
+    slug: 'olhao',
+    name: '奥良',
+    metres: 200,
+    speed: 10,
+    paused: false,
+    shown: true,
+    passed: false,
+  };
+  a.tick(base);
+  now += 2000;
+  a.tick({ ...base });
+  assert.deepEqual(events, ['next'], '试听占麦期间，自动播报不能立刻叠上来');
+  now += 8000;
+  a.tick({ ...base });
+  assert.deepEqual(events, ['next', 'approaching'], '试听占麦结束后自动播报继续');
+}
+
+// ---------- 1.5.16：还原其它边缘问题 ----------
+{
+  // places 拉取失败后应允许重试（retryMs:0 让测试立即可重试）
+  let calls = 0;
+  const mapApi = {
+    map: {
+      current: () => ({ data: { places: 'places.json' } }),
+      fromLngLat: (lng, lat) => [lng, lat],
+    },
+  };
+  const retry = createPlaceNames(mapApi, {
+    retryMs: 0,
+    fetch: () => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new Error('network down'));
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([{ at: [10, 20], city: 'Vigo' }]) });
+    },
+  });
+  retry.warm();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(calls, 1);
+  assert.equal(retry.ready, false, '第一次失败后不能伪造就绪');
+  retry.warm();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(calls, 2, '失败后再次 warm 应重新请求');
+  assert.equal(retry.ready, true);
+  assert.equal(retry.nearestCity(10, 20), 'Vigo');
+}
+
+{
+  // 同一订单中途改 routeId / 站数：欢迎语不重播
+  now = 810_000;
+  const events = [];
+  const a = createAnnouncer({
+    speak: (kind) => events.push(kind),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 0,
+    welcome: true,
+  });
+  const base = {
+    ...trip,
+    routeId: 'route-a',
+    stageCount: 3,
+    stageIndex: 2,
+    stopCount: 1,
+    stopNode: 1,
+    stopIndex: 0,
+    isLast: true,
+    slug: 'nantes',
+    name: '南特',
+    sourceName: '',
+    nameSource: 'stage',
+    metres: 5000,
+    speed: 10,
+    paused: false,
+    shown: true,
+    passed: false,
+    fallback: false,
+    stopsSource: 'route.coachStops',
+    navigationDistance: null,
+  };
+  a.tick(base);
+  assert.deepEqual(events, ['welcome'], '首单欢迎');
+  now += 1000;
+  a.tick({ ...base, routeId: 'route-b', routeKey: `${base.routeKey}|reroute` });
+  assert.deepEqual(events, ['welcome'], '同一订单改道换 routeId 不重播欢迎');
+  now += 1000;
+  a.tick({ ...base, routeId: '', stopCount: 2, routeKey: `${base.routeKey}|reroute2` });
+  assert.deepEqual(events, ['welcome'], '同一订单换站数（routeId 为空）也不重播欢迎');
+}
+
+{
+  // thinWarned 每单重置：两单 fallback 应各打一次日志
+  now = 820_000;
+  const logs = [];
+  const a = createAnnouncer({
+    speak: () => {},
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 0,
+    log: (line) => logs.push(line),
+  });
+  const fb = {
+    ...trip,
+    routeId: 'f1',
+    stopCount: 1,
+    stopIndex: 0,
+    isLast: true,
+    fallback: true,
+    stopsSource: 'route.end',
+    stageCount: 1,
+    stageIndex: 0,
+    metres: 5000,
+    speed: 10,
+    paused: false,
+    shown: true,
+    passed: false,
+  };
+  a.tick(fb);
+  now += 1000;
+  a.tick(null);
+  now += 1000;
+  a.tick({ ...fb, routeId: 'f2' });
+  assert.equal(logs.filter((line) => line.includes('站表无中间站')).length, 2, '每单都应重新提示站表兜底');
+}
+
+{
+  // 长播报被暂挂（Promise 未落定）时，即使过了名义时长也不能接播下一条
+  now = 830_000;
+  const events = [];
+  let resolveFirst;
+  let first = true;
+  const a = createAnnouncer({
+    speak: (kind) => {
+      events.push(kind);
+      if (first) {
+        first = false;
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return undefined;
+    },
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 5000,
+  });
+  const base = {
+    ...trip,
+    stopNode: 2,
+    stopIndex: 0,
+    stopCount: 2,
+    isLast: false,
+    fallback: false,
+    stopsSource: 'route.coachStops',
+    stageIndex: 0,
+    stageCount: 1,
+    slug: 'olhao',
+    name: '奥良',
+    metres: 500,
+    speed: 10,
+    paused: false,
+    shown: true,
+    passed: false,
+  };
+  a.tick(base);
+  assert.deepEqual(events, ['next'], '先播 next（返回未落定 Promise）');
+  now += 20_000; // 远超名义时长 5 s
+  a.tick({ ...base, metres: 200 });
+  assert.deepEqual(events, ['next'], 'Promise 未落定（被暂挂）时不能按名义时长接播 approaching');
+  resolveFirst();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  now += 1000;
+  a.tick({ ...base, metres: 200 });
+  assert.deepEqual(events, ['next', 'approaching'], '真实播报结束后才继续');
+}

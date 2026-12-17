@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>仪表小条预览</title>
+  <link rel="stylesheet" href="../styles.css" />
+  <style>
+    html, body { margin: 0; background: #232a31; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+    .map { position: relative; width: 900px; height: 480px; margin: 24px; overflow: hidden; border-radius: 18px;
+      background: radial-gradient(120% 90% at 30% 20%, #2c4a3a 0%, #1d3128 42%, #16231d 100%); }
+    .map::before { content: ""; position: absolute; inset: 0;
+      background: repeating-linear-gradient(24deg, rgba(255,255,255,.06) 0 2px, transparent 2px 46px); opacity: .5; }
+    .banner { position: absolute; left: 22px; top: 22px; padding: 10px 14px; border-radius: 12px;
+      background: rgba(10,16,23,.72); color: #eaf1f5; font-size: 12px; }
+    .cap { position: absolute; left: 22px; color: rgba(234,241,245,.55); font-size: 11px; }
+  </style>
+</head>
+<body>
+  <!-- 三种形态：常态 / 进入提前播报距离 / 超长站名（截断） -->
+  <div class="map">
+    <div class="banner">模拟仪表板：百步地图 / 转向提示占这里</div>
+
+    <div class="ca-hud" style="top: 96px">
+      <i class="ca-hud-dot"></i>
+      <span class="ca-hud-text">
+        <span class="ca-hud-label">下一站</span>
+        <b class="ca-hud-name">奥良</b>
+      </span>
+      <i class="ca-hud-sep"></i>
+      <span class="ca-hud-dist">5.6 km</span>
+    </div>
+    <span class="cap" style="top: 134px">常态：5.6 km，未进门槛</span>
+
+    <div class="ca-hud near" style="top: 190px">
+      <i class="ca-hud-dot"></i>
+      <span class="ca-hud-text">
+        <span class="ca-hud-label">下一站</span>
+        <b class="ca-hud-name">奥良</b>
+      </span>
+      <i class="ca-hud-sep"></i>
+      <span class="ca-hud-dist">420 m</span>
+    </div>
+    <span class="cap" style="top: 228px">进入提前播报距离：圆点转琥珀色</span>
+
+    <div class="ca-hud" style="top: 284px">
+      <i class="ca-hud-dot"></i>
+      <span class="ca-hud-text">
+        <span class="ca-hud-label">下一站</span>
+        <b class="ca-hud-name">阿尔赫西拉斯港客运总站</b>
+      </span>
+      <i class="ca-hud-sep"></i>
+      <span class="ca-hud-dist">12 km</span>
+    </div>
+    <span class="cap" style="top: 322px">长站名：先截站名，不挤距离</span>
+  </div>
+</body>
+</html>
