@@ -100,3 +100,5 @@ npm run build:exe    # 打包单文件安装器 build/CoachAnnouncer-Setup.exe
 ## 旧版 CoachAnnouncer 0.7.3
 
 仓库仍保留早期基于 SPF 1.2.6 的游戏内插件源码（`source/CoachAnnouncer/`）和安装说明 `INSTALL-ZH.txt`，面向 ETS2 1.62.x / Coaches DLC。该版本已不再作为主线，当前推荐使用 WestPlay 插件。
+
+0.7.3 原版由原作者 [YSIier](https://space.bilibili.com/29851348) 发布，介绍与演示视频：[【欧卡2】客运dlc四语报站插件](https://www.bilibili.com/video/BV1mhsE6cEnc/)。
