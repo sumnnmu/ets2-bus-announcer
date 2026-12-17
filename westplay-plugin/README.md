@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.6.4
+# 客运报站 · WestPlay 车机插件 1.6.5
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
 
@@ -7,6 +7,11 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 主屏有「客运报站」应用：看下一站、剩余距离、班次进度，调设置、试听
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
+
+## 1.6.5 变化
+
+- 安装完成后在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载；卸载时自动还原百步地图语音协作补丁、移除 `plugins.json` 登记、删除插件目录并清理卸载项与临时脚本。
+- 卸载脚本写入 `%LOCALAPPDATA%\CoachAnnouncer\Uninstall.ps1`，重装/升级会自动更新。
 
 ## 1.6.4 变化
 
@@ -57,8 +62,9 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.4.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.4.exe patch --restore` 等补丁子命令。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.5.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.5.exe patch --restore` 等补丁子命令。
+安装后会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
 
@@ -224,14 +230,14 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.6.4.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.4.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.6.5.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.5.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.4.exe patch`、`CoachAnnouncer-Setup-v1.6.4.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.4.exe patch --restore`、
-`CoachAnnouncer-Setup-v1.6.4.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.5.exe patch`、`CoachAnnouncer-Setup-v1.6.5.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.5.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.6.5.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
@@ -244,7 +250,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.4
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.6.4`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.6.5`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
@@ -346,7 +352,8 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.4
 | `audio.js` | 片段探活、顺序播放、duck、淡出打断 |
 | `baibu.js` | 读百步设置与仪表数据；`fact()` 优先读协作信号，读不到才退回预测；键名常量来自 `coop.js` |
 | `tools/patch-baibu.mjs` | 百步语音协作补丁 CLI（调用 `patch-lib.mjs`）：幂等、备份、`--restore`、锚点不唯一即拒写 |
-| `tools/install.mjs` | 一键安装：自动定位 WestPlay、复制/更新插件、登记 `plugins.json`、检测到百步时自动打补丁；SEA exe 模式下从内嵌 assets 提取插件并支持 `patch` 子命令 |
+| `tools/install.mjs` | 一键安装：自动定位 WestPlay、复制/更新插件、登记 `plugins.json`、检测到百步时自动打补丁，并写入 Windows「已安装的应用」卸载项；SEA exe 模式下从内嵌 assets 提取插件并支持 `patch` 子命令 |
+| `tools/uninstall-script.mjs` | 生成 Windows「已安装的应用」调用的 `Uninstall.ps1`：还原百步补丁、移除登记、删除插件目录与卸载项 |
 | `tools/patch-lib.mjs` | 百步语音协作补丁核心逻辑（`runPatch`，安装器与 CLI 共用，返回退出码不调用 `process.exit`） |
 | `tools/build-exe.mjs` | 打包单文件 `build/CoachAnnouncer-Setup.exe`：esbuild 打 CJS 包、生成 Node SEA blob（内嵌插件文件）、注入 node.exe 副本；发布工作流复制为 `CoachAnnouncer-Setup-v<版本号>.exe` 上传 |
 | `tools/sea-inject.mjs` | 纯 Node 实现的 Windows PE 资源注入（postject 等价）：写入 `RCDATA/NODE_SEA_BLOB`、翻转 SEA fuse、重算校验和 |
@@ -496,7 +503,13 @@ cabin: [plugin:coachannouncer] 播报 next · 站=olhao(奥良) · 距=5600m · 
 
 ## 卸载
 
-先还原百步（否则它会一直以为有个报站在跟它握手，无害但没必要）：
+安装后可直接在 Windows「设置 → 应用 → 安装的应用」找到「客运报站」并卸载。卸载脚本（`%LOCALAPPDATA%\CoachAnnouncer\Uninstall.ps1`）会自动：
+
+1. 还原百步地图语音协作补丁（与 `patch-baibu.cmd --restore` 同一套备份指纹校验，升级覆盖过的旧备份不会误还原）；
+2. 从 `plugins.json` 移除 `coachannouncer` 登记；
+3. 删除插件目录，并清理卸载注册表项与临时脚本。
+
+手动卸载（例如卸载项已被清理）时，先还原百步（否则它会一直以为有个报站在跟它握手，无害但没必要）：
 
 ```powershell
 .\patch-baibu.cmd --restore
@@ -508,5 +521,7 @@ cabin: [plugin:coachannouncer] 播报 next · 站=olhao(奥良) · 距=5600m · 
 Remove-Item -Recurse "D:\rj\WestPlay\ui\plugins\coachannouncer"
 '["baibu"]' | Set-Content "D:\rj\WestPlay\ui\plugins\plugins.json"
 ```
+
+并删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\CoachAnnouncer` 与 `%LOCALAPPDATA%\CoachAnnouncer`。
 
 `plugins.json.bak-coach` 是安装前的原始备份。

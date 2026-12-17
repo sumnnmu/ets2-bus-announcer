@@ -5,6 +5,7 @@
  *   2. 把插件复制到 <WestPlay>/ui/plugins/coachannouncer（已在该位置则跳过复制）
  *   3. 幂等登记 plugins.json
  *   4. 检测到百步地图时自动打「语音协作」补丁（可回滚；--no-baibu 可跳过）
+ *   5. 写入卸载脚本并登记到 Windows「已安装的应用」，支持从系统设置直接卸载
  *
  * 用法：
  *   node tools/install.mjs                  自动安装
@@ -22,6 +23,7 @@ import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
 import { runPatch } from './patch-lib.mjs';
+import { buildUninstallScript } from './uninstall-script.mjs';
 
 const ID = 'coachannouncer';
 const MARK = 'ca-voice-lock v4';
@@ -263,6 +265,94 @@ async function extractSeaAssets() {
   return dir;
 }
 
+/** 递归统计目录字节数，换算成 KB（至少 1）。 @param {string} dir */
+async function directorySizeKb(dir) {
+  let total = 0;
+  /** @param {string} current */
+  const walk = async (current) => {
+    let entries;
+    try {
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        try {
+          total += (await stat(full)).size;
+        } catch {
+          /* 单个文件读不到不影响估算 */
+        }
+      }
+    }
+  };
+  await walk(dir);
+  return Math.max(1, Math.ceil(total / 1024));
+}
+
+/**
+ * 写一个 HKCU 注册表值（reg.exe 携带 Unicode 参数，中文显示名不会乱码）。
+ * @param {string} key
+ * @param {string} name
+ * @param {string} type
+ * @param {string} value
+ */
+function regSetValue(key, name, type, value) {
+  const res = spawnSync(
+    'reg',
+    ['add', key, '/v', name, '/t', type, '/d', String(value), '/f'],
+    { encoding: 'buffer', windowsHide: true },
+  );
+  return !res.error && res.status === 0;
+}
+
+/**
+ * 写入卸载脚本并登记 Windows「已安装的应用」卸载项。
+ * @param {{ version?: unknown }} pluginConfig
+ * @param {string} targetDir
+ */
+async function installUninstallEntry(pluginConfig, targetDir) {
+  if (process.platform !== 'win32') {
+    return { skipped: true, scriptPath: '', registryOk: false };
+  }
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const scriptDir = path.join(localAppData, 'CoachAnnouncer');
+  const scriptPath = path.join(scriptDir, 'Uninstall.ps1');
+  const version = typeof pluginConfig.version === 'string' ? pluginConfig.version : '';
+  await mkdir(scriptDir, { recursive: true });
+  await writeFile(scriptPath, buildUninstallScript({ pluginDir: targetDir, version }), 'utf8');
+
+  const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CoachAnnouncer';
+  const now = new Date();
+  const installDate = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  const sizeKb = await directorySizeKb(targetDir);
+  const uninstallString = `powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`;
+  /** @type {Array<[string, string, string]>} */
+  const values = [
+    ['DisplayName', 'REG_SZ', '客运报站'],
+    ['Publisher', 'REG_SZ', 'sumnnmu'],
+    ['DisplayVersion', 'REG_SZ', version],
+    ['InstallLocation', 'REG_SZ', targetDir],
+    ['UninstallString', 'REG_SZ', uninstallString],
+    ['URLInfoAbout', 'REG_SZ', 'https://github.com/sumnnmu/ets2-bus-announcer'],
+    ['InstallDate', 'REG_SZ', installDate],
+    ['EstimatedSize', 'REG_DWORD', String(sizeKb)],
+    ['NoModify', 'REG_DWORD', '1'],
+    ['NoRepair', 'REG_DWORD', '1'],
+  ];
+  let registryOk = true;
+  for (const [name, type, value] of values) {
+    if (!regSetValue(key, name, type, value)) {
+      registryOk = false;
+      break;
+    }
+  }
+  return { skipped: false, scriptPath, registryOk };
+}
+
 /** 双击 exe 时暂停一下，避免控制台窗口闪退看不到结果。 @param {string} text */
 function waitEnter(text) {
   return new Promise((resolve) => {
@@ -385,6 +475,24 @@ async function main() {
         console.warn(
           `  之后可重跑 ${IS_SEA ? 'CoachAnnouncer-Setup.exe patch' : 'patch-baibu.cmd'}，或忽略。`,
         );
+      }
+    }
+
+    if (dryRun) {
+      console.log('· 将写入卸载脚本并登记到 Windows「已安装的应用」（卸载时自动还原百步并删除插件）');
+    } else {
+      try {
+        const uninstallInfo = await installUninstallEntry(pluginConfig, targetDir);
+        if (uninstallInfo.skipped) {
+          console.log('· 非 Windows 系统，跳过「已安装的应用」卸载登记');
+        } else if (uninstallInfo.registryOk) {
+          console.log('✓ 已登记到 Windows「已安装的应用」，可从 设置 → 应用 → 安装的应用 卸载');
+        } else {
+          console.warn('! 写入 Windows「已安装的应用」卸载项失败；插件已安装可用，卸载脚本位于：');
+          console.warn(`  ${uninstallInfo.scriptPath}`);
+        }
+      } catch (error) {
+        console.warn(`! 生成卸载项失败（不影响插件使用）：${error instanceof Error ? error.message : String(error)}`);
       }
     }
 
