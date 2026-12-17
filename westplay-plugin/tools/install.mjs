@@ -178,7 +178,8 @@ async function locate() {
   }
   throw new InstallError(
     '没有自动找到 WestPlay 安装目录。\n' +
-      '  请用 --dir 指定 WestPlay 安装目录，例如：\n' +
+      '  请先安装 WestPlay CN Vision（https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest），\n' +
+      '  或用 --dir 指定已安装的 WestPlay 目录，例如：\n' +
       '    install.cmd --dir "D:\\rj\\WestPlay"',
   );
 }

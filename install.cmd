@@ -16,6 +16,7 @@ node "%~dp0westplay-plugin\tools\install.mjs" %*
 if errorlevel 1 (
   echo.
   echo 安装未完成，请按上面的提示处理。
+  echo 需要 WestPlay CN Vision：https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest
   echo 自动找不到 WestPlay 时，用：install.cmd --dir "D:\你的\WestPlay"
 )
 

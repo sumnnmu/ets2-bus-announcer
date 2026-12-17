@@ -2,6 +2,8 @@
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
 
+适配基准：**[WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision) 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。
+
 - 主屏有「客运报站」应用：看下一站、剩余距离、班次进度，调设置、试听
 - 仪表上有常驻小条：「● 下一站 奥良 · 5.6 km」，进入提前播报距离时圆点转琥珀色
 - 不打开应用也照常播报

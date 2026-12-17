@@ -3,6 +3,8 @@
 欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.5.17）：
 不修改游戏文件，在 WestPlay 车机上显示下一站、剩余距离和班次进度，并在合适的时机语音报站；可与百步地图协作，没装百步也能独立运行。
 
+适配基准：**WestPlay CN Vision 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。WestPlay 本体请从 [LucianLuu/WestPlay-CN-Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 下载。
+
 - 下载：[Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases)
 - 插件详细说明：[westplay-plugin/README.md](westplay-plugin/README.md)
 
@@ -30,7 +32,7 @@ Release 压缩包 `coachannouncer-v1.5.17.zip` 只包含当前 WestPlay 插件�
 
 ## 安装（WestPlay 插件）
 
-需要：已安装 [WestPlay](https://github.com/sumnnmu/ets2-bus-announcer/releases) 车机、Windows、[Node.js](https://nodejs.org/)（安装脚本用）。
+需要：已安装 [WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 3.1.0 或更新版本（车机）、Windows 10/11 x64、[Node.js](https://nodejs.org/)（安装脚本用）。
 
 1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 `coachannouncer-v1.5.17.zip` 并解压。
 2. 双击 `install.cmd`。它会自动：
