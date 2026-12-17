@@ -50,6 +50,10 @@ const changes = lines
 
 const body = `WestPlay 车机插件「客运报站」v${version}。
 
+## 本版更新
+
+${changes || '- 维护更新。'}
+
 ## 安装
 
 1. 从 Releases 下载 **\`CoachAnnouncer-Setup.exe\`**（单个 exe 即可，无需解压、无需 zip、无需 Node.js）；
@@ -65,10 +69,6 @@ const body = `WestPlay 车机插件「客运报站」v${version}。
 \`\`\`powershell
 .\\CoachAnnouncer-Setup.exe --dir "<WestPlay 安装目录>"
 \`\`\`
-
-## 本版更新
-
-${changes || '- 维护更新。'}
 
 ## 与百步地图协作（可选）
 
