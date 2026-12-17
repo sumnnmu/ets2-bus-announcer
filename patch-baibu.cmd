@@ -2,9 +2,15 @@
 setlocal
 title CoachAnnouncer Voice Patch
 
-rem Release package ships CoachAnnouncer-Setup.exe: use it when present (no Node.js needed).
-if exist "%~dp0CoachAnnouncer-Setup.exe" (
-  "%~dp0CoachAnnouncer-Setup.exe" patch %*
+rem Release ships CoachAnnouncer-Setup-v<version>.exe (or a local CoachAnnouncer-Setup.exe):
+rem use it when present (no Node.js needed).
+set "SETUP_EXE="
+if exist "%~dp0CoachAnnouncer-Setup.exe" set "SETUP_EXE=%~dp0CoachAnnouncer-Setup.exe"
+if not defined SETUP_EXE if exist "%~dp0CoachAnnouncer-Setup-v*.exe" (
+  for %%F in ("%~dp0CoachAnnouncer-Setup-v*.exe") do set "SETUP_EXE=%%~fF"
+)
+if defined SETUP_EXE (
+  "%SETUP_EXE%" patch %*
   goto :eof
 )
 

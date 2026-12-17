@@ -48,6 +48,7 @@ const changes = lines
   .join('\n')
   .trim();
 
+const setupExe = `CoachAnnouncer-Setup-v${version}.exe`;
 const body = `WestPlay 车机插件「客运报站」v${version}。
 
 ## 本版更新
@@ -56,9 +57,9 @@ ${changes || '- 维护更新。'}
 
 ## 安装
 
-1. 从 Releases 下载 **\`CoachAnnouncer-Setup.exe\`**（单个 exe 即可，无需解压、无需 zip、无需 Node.js）；
+1. 从 Releases 下载 **\`${setupExe}\`**（单个 exe 即可，无需解压、无需 zip、无需 Node.js）；
 2. **彻底退出 WestPlay（包括托盘进程）**；
-3. 双击 \`CoachAnnouncer-Setup.exe\`：
+3. 双击 \`${setupExe}\`：
    - 单文件已内嵌插件全部运行时文件（JS、音频、样式）与安装/补丁逻辑，**不需要源码目录，也不需要另装 Node.js**；
    - 自动定位 WestPlay、复制插件、登记 \`plugins.json\`；检测到百步地图时自动打可回滚的语音协作补丁；
    - 没装百步地图也能独立使用；
@@ -67,7 +68,7 @@ ${changes || '- 维护更新。'}
 自动找不到 WestPlay 时：
 
 \`\`\`powershell
-.\\CoachAnnouncer-Setup.exe --dir "<WestPlay 安装目录>"
+.\\${setupExe} --dir "<WestPlay 安装目录>"
 \`\`\`
 
 ## 与百步地图协作（可选）
@@ -75,9 +76,9 @@ ${changes || '- 维护更新。'}
 - 已安装百步地图：安装器会自动打「语音协作」补丁；已打过则跳过。百步升级覆盖补丁后可重跑：
 
   \`\`\`powershell
-  .\\CoachAnnouncer-Setup.exe patch
-  .\\CoachAnnouncer-Setup.exe patch --dry
-  .\\CoachAnnouncer-Setup.exe patch --restore
+  .\\${setupExe} patch
+  .\\${setupExe} patch --dry
+  .\\${setupExe} patch --restore
   \`\`\`
 
 - 没有安装百步地图：无需任何补丁，报站、真实米数与站名兜底照常工作。
@@ -100,7 +101,7 @@ npm run build:exe
 
 ## 卸载
 
-先用 \`CoachAnnouncer-Setup.exe patch --restore\` 还原百步（如装过补丁），再删除
+先用 \`${setupExe} patch --restore\` 还原百步（如装过补丁），再删除
 \`<WestPlay 安装目录>\\ui\\plugins\\coachannouncer\`，并从 \`plugins.json\` 中移除 \`coachannouncer\`。
 `;
 

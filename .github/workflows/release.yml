@@ -44,13 +44,16 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $exe = "westplay-plugin/build/CoachAnnouncer-Setup.exe"
+          $version = (Get-Content westplay-plugin/plugin.json -Raw | ConvertFrom-Json).version
+          $built = "westplay-plugin/build/CoachAnnouncer-Setup.exe"
+          $asset = "CoachAnnouncer-Setup-v$version.exe"
+          Copy-Item $built $asset -Force
           $notes = "release-notes.md"
           $ErrorActionPreference = 'Continue'
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $exe --title "客运报站 $tag" --notes-file $notes
+            gh release create $tag $asset --title "客运报站 $tag" --notes-file $notes
           } else {
-            gh release upload $tag $exe --clobber
+            gh release upload $tag $asset --clobber
             gh release edit $tag --notes-file $notes --title "客运报站 $tag"
           }

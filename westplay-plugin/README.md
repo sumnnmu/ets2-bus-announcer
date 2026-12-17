@@ -11,6 +11,7 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 1.6.4 变化
 
 - 移除「仪表小条」HUD 及设置页对应开关：不再向宿主注册 `api.dashboard.overlay`，删除 `ui/hud.js` 与 HUD 样式；语音播报、主屏应用与其他设置照常。
+- Release 资产文件名带版本号：`CoachAnnouncer-Setup-v1.6.4.exe`（本地构建产物仍为 `CoachAnnouncer-Setup.exe`）。
 
 ## 1.6.3 变化
 
@@ -56,9 +57,9 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup.exe patch --restore` 等补丁子命令。
-源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.4.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.4.exe patch --restore` 等补丁子命令。
+源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
 
 ```
@@ -223,14 +224,14 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.6.4.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.4.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe patch`、`CoachAnnouncer-Setup.exe patch --dry`、`CoachAnnouncer-Setup.exe patch --restore`、
-`CoachAnnouncer-Setup.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.4.exe patch`、`CoachAnnouncer-Setup-v1.6.4.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.4.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.6.4.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
@@ -347,7 +348,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
 | `tools/patch-baibu.mjs` | 百步语音协作补丁 CLI（调用 `patch-lib.mjs`）：幂等、备份、`--restore`、锚点不唯一即拒写 |
 | `tools/install.mjs` | 一键安装：自动定位 WestPlay、复制/更新插件、登记 `plugins.json`、检测到百步时自动打补丁；SEA exe 模式下从内嵌 assets 提取插件并支持 `patch` 子命令 |
 | `tools/patch-lib.mjs` | 百步语音协作补丁核心逻辑（`runPatch`，安装器与 CLI 共用，返回退出码不调用 `process.exit`） |
-| `tools/build-exe.mjs` | 打包单文件 `build/CoachAnnouncer-Setup.exe`：esbuild 打 CJS 包、生成 Node SEA blob（内嵌插件文件）、注入 node.exe 副本 |
+| `tools/build-exe.mjs` | 打包单文件 `build/CoachAnnouncer-Setup.exe`：esbuild 打 CJS 包、生成 Node SEA blob（内嵌插件文件）、注入 node.exe 副本；发布工作流复制为 `CoachAnnouncer-Setup-v<版本号>.exe` 上传 |
 | `tools/sea-inject.mjs` | 纯 Node 实现的 Windows PE 资源注入（postject 等价）：写入 `RCDATA/NODE_SEA_BLOB`、翻转 SEA fuse、重算校验和 |
 | `tools/register.mjs` | 幂等登记：检查插件目录并把 id 补回 `plugins.json` |
 | `test/patch.test.mjs` | 补丁脚本自测：幂等 / 还原 / 锚点冲突拒写 |
@@ -432,7 +433,7 @@ cd westplay-plugin
 npm install          # 安装 TypeScript + esbuild（devDependency，仅检查/打包用）
 npm run typecheck    # tsc -p jsconfig.json --noEmit（strict checkJs）
 npm test             # 版本一致性检查 + model / host / patch 三套测试
-npm run build:exe    # 构建单文件安装器 build/CoachAnnouncer-Setup.exe（免 Node 运行）
+npm run build:exe    # 构建单文件安装器 build/CoachAnnouncer-Setup.exe（免 Node 运行；发布时重命名为 CoachAnnouncer-Setup-v<版本号>.exe）
 ```
 
 `npm test` 会先跑 `node tools/version.mjs --check`：版本号以 `plugin.json` 为唯一真值，

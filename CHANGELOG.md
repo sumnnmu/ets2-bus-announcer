@@ -4,6 +4,7 @@
 
 - 移除「仪表小条」HUD 及设置页对应开关：不再向宿主注册 `api.dashboard.overlay`，删除 `ui/hud.js` 与 HUD 样式；语音播报、主屏应用与其他设置照常。
 - 清理 HUD 预览文件与测试。
+- Release 资产文件名带版本号：`CoachAnnouncer-Setup-v1.6.4.exe`（本地构建产物仍为 `CoachAnnouncer-Setup.exe`）。
 
 ## 1.6.3
 
