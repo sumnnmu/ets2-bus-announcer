@@ -24,10 +24,14 @@
 
 import { readFile, writeFile, copyFile, mkdir, access, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_TARGET = 'D:/rj/WestPlay/ui/plugins/baibu/westplay-lane-voice.js';
+/** 插件被复制到 <WestPlay>/ui/plugins/coachannouncer 后，百步就是同级目录。 */
+const SIBLING_TARGET = path.resolve(HERE, '../../baibu', 'westplay-lane-voice.js');
 const MARK = 'ca-voice-lock v4';
 /** 旧版标记：检测到就用 .ca-orig 还原后重打，避免重复插入。 */
 const OLD_MARKS = ['ca-voice-lock v1', 'ca-voice-lock v2', 'ca-voice-lock v3'];
@@ -172,15 +176,17 @@ async function main() {
   const dry = argv.includes('--dry');
   const restore = argv.includes('--restore');
   const targetArg = argv.indexOf('--target');
-  const target = targetArg >= 0 ? path.resolve(argv[targetArg + 1]) : DEFAULT_TARGET;
+  const fallback = (await exists(SIBLING_TARGET)) ? SIBLING_TARGET : DEFAULT_TARGET;
+  const target = targetArg >= 0 ? path.resolve(argv[targetArg + 1]) : fallback;
   const dir = path.dirname(target);
   const backup = `${target}.ca-orig`;
   const stamp = path.join((await exists(path.join(dir, '.install'))) ? path.join(dir, '.install') : dir, 'voice-bus-patch.json');
 
   if (!(await exists(target))) {
     console.error(`找不到目标文件：${target}`);
-    if (target === path.resolve(DEFAULT_TARGET)) {
+    if (targetArg < 0) {
       console.error('如果这台机器没有安装百步地图，就不需要打这个补丁；报站插件可以独立运行。');
+      console.error('百步装在别处时用 --target 指定 westplay-lane-voice.js 的完整路径。');
     }
     process.exit(2);
   }

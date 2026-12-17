@@ -6,10 +6,11 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const run = promisify(execFile);
-const script = new URL('../tools/patch-baibu.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const script = fileURLToPath(new URL('../tools/patch-baibu.mjs', import.meta.url));
 
 // 锚点取自百步 2.1.7 的 createVoicePlayer（clear() 多行、pump() 用 catch + finally）。
 const FIXTURE = `const VOICE_VOLUMES = { high: 1 };

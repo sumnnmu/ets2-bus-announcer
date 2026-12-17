@@ -10,11 +10,16 @@
  */
 
 import { readFile, writeFile, readdir, access } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
 
 const DEFAULT_ROOT = 'D:/rj/WestPlay/ui/plugins';
 const ID = 'coachannouncer';
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+/** 本脚本已随插件复制到 <WestPlay>/ui/plugins/coachannouncer/tools 时，直接认自己的位置。 */
+const SELF_ROOT =
+  path.basename(path.resolve(SCRIPT_DIR, '..')) === ID ? path.resolve(SCRIPT_DIR, '../..') : null;
 
 /** @param {string} file */
 async function exists(file) {
@@ -29,7 +34,7 @@ async function exists(file) {
 async function main() {
   const argv = process.argv.slice(2);
   const rootArg = argv.indexOf('--plugins');
-  const root = rootArg >= 0 ? path.resolve(argv[rootArg + 1]) : DEFAULT_ROOT;
+  const root = rootArg >= 0 ? path.resolve(argv[rootArg + 1]) : (SELF_ROOT ?? DEFAULT_ROOT);
   const dir = path.join(root, ID);
 
   if (!(await exists(dir))) {

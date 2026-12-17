@@ -19,7 +19,7 @@ echo   作用：让报站和导航语音互相让路，谁都不被腰斩。
 echo   安全：先备份原文件，随时可以 --restore 还原。
 echo ============================================================
 echo.
-node "%~dp0westplay-plugin\tools\patch-baibu.mjs"
+node "%~dp0westplay-plugin\tools\patch-baibu.mjs" %*
 goto done
 
 :dry
