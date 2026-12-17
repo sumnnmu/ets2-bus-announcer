@@ -36,36 +36,6 @@ jobs:
       - name: Build single-file installer
         working-directory: westplay-plugin
         run: npm run build:exe
-      - name: Build release package
-        id: pack
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = (Get-Content westplay-plugin/plugin.json -Raw | ConvertFrom-Json).version
-          $name = "coachannouncer-v$version"
-          $dir = "dist/$name"
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item -Recurse westplay-plugin "$dir/westplay-plugin"
-          $remove = @(
-            "$dir/westplay-plugin/.legacy-0.2.0",
-            "$dir/westplay-plugin/test",
-            "$dir/westplay-plugin/types",
-            "$dir/westplay-plugin/node_modules",
-            "$dir/westplay-plugin/build",
-            "$dir/westplay-plugin/package.json",
-            "$dir/westplay-plugin/package-lock.json",
-            "$dir/westplay-plugin/jsconfig.json"
-          )
-          foreach ($p in $remove) { if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
-          Copy-Item "westplay-plugin/build/CoachAnnouncer-Setup.exe" "$dir/CoachAnnouncer-Setup.exe"
-          Copy-Item README.md, install.cmd, patch-baibu.cmd $dir
-          $zip = "dist/$name.zip"
-          if (Test-Path $zip) { Remove-Item -Force $zip }
-          Compress-Archive -Path "$dir/*" -DestinationPath $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          Write-Output "zip=$zip" >> $env:GITHUB_OUTPUT
-          Write-Output "sha256=$hash"
       - name: Generate release notes
         run: node westplay-plugin/tools/release-notes.mjs --out release-notes.md
       - name: Publish GitHub Release
@@ -74,13 +44,13 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $zip = "${{ steps.pack.outputs.zip }}"
+          $exe = "westplay-plugin/build/CoachAnnouncer-Setup.exe"
           $notes = "release-notes.md"
           $ErrorActionPreference = 'Continue'
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag $zip --title "客运报站 $tag" --notes-file $notes
+            gh release create $tag $exe --title "客运报站 $tag" --notes-file $notes
           } else {
-            gh release upload $tag $zip --clobber
+            gh release upload $tag $exe --clobber
             gh release edit $tag --notes-file $notes --title "客运报站 $tag"
           }

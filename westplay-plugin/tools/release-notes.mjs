@@ -52,10 +52,10 @@ const body = `WestPlay 车机插件「客运报站」v${version}。
 
 ## 安装
 
-1. 下载 \`coachannouncer-v${version}.zip\` 并解压；
+1. 从 Releases 下载 **\`CoachAnnouncer-Setup.exe\`**（单个 exe 即可，无需解压、无需 zip、无需 Node.js）；
 2. **彻底退出 WestPlay（包括托盘进程）**；
 3. 双击 \`CoachAnnouncer-Setup.exe\`：
-   - 单文件已内嵌插件运行时文件与安装/补丁逻辑，**不需要另装 Node.js**；
+   - 单文件已内嵌插件全部运行时文件（JS、音频、样式）与安装/补丁逻辑，**不需要源码目录，也不需要另装 Node.js**；
    - 自动定位 WestPlay、复制插件、登记 \`plugins.json\`；检测到百步地图时自动打可回滚的语音协作补丁；
    - 没装百步地图也能独立使用；
 4. 重新启动 WestPlay，主屏出现「客运报站」，右上角构建号为 \`${version}\`。

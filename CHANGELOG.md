@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.6.3
+
+- Release 资产只直接提供单文件 `CoachAnnouncer-Setup.exe`（不再发布 zip 压缩包）；用户下载一个 exe 双击即可安装。
+- 安装说明与发布页正文改为只下载并双击 exe，无需解压、无需 Node.js。
+- 插件运行逻辑无变化。
+
 ## 1.6.2
 
 - 发布流程自动生成 Release 正文（安装步骤、本版更新、协作说明与卸载指引），补充 `CHANGELOG.md` 与 `tools/release-notes.mjs`。

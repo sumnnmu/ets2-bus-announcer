@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.6.2
+# 客运报站 · WestPlay 车机插件 1.6.3
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
 
@@ -8,6 +8,10 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 仪表上有常驻小条：「● 下一站 奥良 · 5.6 km」，进入提前播报距离时圆点转琥珀色
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
+
+## 1.6.3 变化
+
+- Release 资产改为直接提供单个 `CoachAnnouncer-Setup.exe`（不再打包 zip）；安装步骤改为只下载并双击 exe。插件运行逻辑无变化。
 
 ## 1.6.2 变化
 
@@ -49,7 +53,7 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 包根目录的 **`CoachAnnouncer-Setup.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+Release 直接下载的 **`CoachAnnouncer-Setup.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
 双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup.exe patch --restore` 等补丁子命令。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）。
 也可以手工放置：
@@ -236,7 +240,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup.exe pa
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.6.2`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.6.3`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
