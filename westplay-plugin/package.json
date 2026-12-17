@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/model.test.mjs && node test/host.test.mjs"
+    "test": "node test/model.test.mjs && node test/host.test.mjs && node test/patch.test.mjs"
   }
 }
