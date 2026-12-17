@@ -29,6 +29,9 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 
 ## 装在哪
 
+仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
+也可以手工放置：
+
 ```
 <WestPlay 安装目录>\ui\plugins\plugins.json      → ["baibu","coachannouncer"]
 <WestPlay 安装目录>\ui\plugins\coachannouncer\    → 本目录
@@ -298,6 +301,7 @@ get busy() { return playing || queue.length > 0; }
 | `audio.js` | 片段探活、顺序播放、duck、淡出打断 |
 | `baibu.js` | 读百步设置与仪表数据；`fact()` 优先读协作信号，读不到才退回预测 |
 | `tools/patch-baibu.mjs` | 百步语音协作补丁：幂等、备份、`--restore`、锚点不唯一即拒写 |
+| `tools/install.mjs` | 一键安装：自动定位 WestPlay、复制/更新插件、登记 `plugins.json`、检测到百步时自动打补丁 |
 | `tools/register.mjs` | 幂等登记：检查插件目录并把 id 补回 `plugins.json` |
 | `test/patch.test.mjs` | 补丁脚本自测：幂等 / 还原 / 锚点冲突拒写 |
 | `ui/app.js` | 主屏应用页（纯 DOM，绝对定位防黑屏；单栏版式，含路线轨与三格统计） |

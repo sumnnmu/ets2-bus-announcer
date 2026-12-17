@@ -1,28 +1,22 @@
 @echo off
 chcp 65001 >nul 2>nul
 setlocal
-title 客运报站 · 登记与自检
+title 客运报站 · 一键安装
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [错误] 没找到 node.exe。
+  echo [错误] 没找到 node.exe。请先安装 Node.js（https://nodejs.org/）后重试。
   pause
   exit /b 1
 )
 
-echo ============================================================
-echo   检查插件目录，并把 coachannouncer 补回 plugins.json
-echo   WestPlay 更新不会删插件文件，但会丢 plugins.json 里的那一行。
-echo ============================================================
 echo.
-
-node "%~dp0westplay-plugin\tools\register.mjs" %*
+node "%~dp0westplay-plugin\tools\install.mjs" %*
 
 if errorlevel 1 (
   echo.
-  echo 登记失败。若插件目录还不存在，先把 westplay-plugin 复制到
-  echo   WestPlay\ui\plugins\coachannouncer
-  echo 再跑一次这个脚本。
+  echo 安装未完成，请按上面的提示处理。
+  echo 自动找不到 WestPlay 时，用：install.cmd --dir "D:\你的\WestPlay"
 )
 
 echo.

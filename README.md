@@ -20,7 +20,7 @@
 | 路径 | 说明 |
 | --- | --- |
 | `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.5.17），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
-| `install.cmd` | 把 `coachannouncer` 登记进 WestPlay 的 `plugins.json`（幂等，可反复运行） |
+| `install.cmd` | **一键安装**：自动找 WestPlay、复制插件、登记 `plugins.json`、检测到百步时自动打协作补丁 |
 | `patch-baibu.cmd` | 给百步地图打/还原「语音协作」补丁；支持 `--dry`、`--restore` |
 | `source/CoachAnnouncer/` | 旧版 0.7.3 游戏内 C++ 插件源码（SPF 框架，存档） |
 | `INSTALL-ZH.txt`、`Uninstall-CoachAnnouncer.cmd` | 旧版 0.7.3 的安装/卸载说明 |
@@ -33,36 +33,36 @@ Release 压缩包 `coachannouncer-v1.5.17.zip` 只包含当前 WestPlay 插件�
 需要：已安装 [WestPlay](https://github.com/sumnnmu/ets2-bus-announcer/releases) 车机、Windows、[Node.js](https://nodejs.org/)（安装脚本用）。
 
 1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 `coachannouncer-v1.5.17.zip` 并解压。
-2. 把 `westplay-plugin` 整个文件夹复制到 WestPlay 插件目录，并重命名为 `coachannouncer`：
+2. 双击 `install.cmd`。它会自动：
+   - 定位 WestPlay 安装目录（`--dir` / 环境变量 `WESTPLAY_DIR` / 注册表 / 常见路径）；
+   - 把插件复制到 `<WestPlay 安装目录>\ui\plugins\coachannouncer`（覆盖升级，自动排除测试等非运行文件）；
+   - 把 `coachannouncer` 登记进 `plugins.json`（幂等，首次改动前备份为 `plugins.json.bak-coach`）；
+   - 检测到已安装百步地图时自动打「语音协作」补丁（已有备份与指纹，可随时还原）；
+   - 找不到百步地图则跳过补丁，报站照常独立工作。
+3. 自动定位不到 WestPlay 时，指定目录重跑：
 
    ```powershell
-   Copy-Item -Recurse ".\westplay-plugin" "<WestPlay 安装目录>\ui\plugins\coachannouncer"
+   .\install.cmd --dir "<WestPlay 安装目录>"
    ```
 
-3. 双击 `install.cmd` 完成登记（检查插件目录并把 `coachannouncer` 补进 `plugins.json`）。
-   WestPlay 不在默认路径时，把插件根目录作为参数传入：
+   其他参数：
 
    ```powershell
-   .\install.cmd --plugins "<WestPlay 安装目录>\ui\plugins"
+   .\install.cmd --dry-run     # 只显示将做什么，不写任何文件
+   .\install.cmd --no-baibu    # 跳过百步补丁
+   .\install.cmd --plugins "<WestPlay 安装目录>\ui\plugins"   # 直接指定插件根目录
    ```
 
-   也可以直接运行已复制插件自带的脚本（会自动识别自身所在位置）：
+4. **彻底退出 `westplay.exe`（包括托盘）再重新启动**，主屏确认出现「客运报站」。
 
-   ```powershell
-   node "<WestPlay 安装目录>\ui\plugins\coachannouncer\tools\register.mjs"
-   ```
+之后百步地图升级覆盖了补丁时，单独重跑 `patch-baibu.cmd` 即可：
 
-4. **（可选，仅装了百步地图时）** 双击 `patch-baibu.cmd` 打语音协作补丁：
-
-   ```powershell
-   .\patch-baibu.cmd                    # 打补丁（幂等）
-   .\patch-baibu.cmd --dry              # 只检查能否命中，不写文件
-   .\patch-baibu.cmd --restore          # 还原百步原文件
-   .\patch-baibu.cmd --target "<WestPlay 安装目录>\ui\plugins\baibu\westplay-lane-voice.js"
-   ```
-
-   百步升级会覆盖补丁，重跑一次即可；不打补丁报站也能用，只是偶尔可能与导航语音重叠。
-5. **彻底退出 `westplay.exe` 再重新启动**，在插件列表/主屏确认出现「客运报站」。
+```powershell
+.\patch-baibu.cmd                    # 打补丁（幂等）
+.\patch-baibu.cmd --dry              # 只检查能否命中，不写文件
+.\patch-baibu.cmd --restore          # 还原百步原文件
+.\patch-baibu.cmd --target "<WestPlay 安装目录>\ui\plugins\baibu\westplay-lane-voice.js"
+```
 
 卸载：先用 `patch-baibu.cmd --restore` 还原百步，再删除插件目录并把 `coachannouncer` 从 `plugins.json` 移除。详见 [westplay-plugin/README.md](westplay-plugin/README.md)。
 
