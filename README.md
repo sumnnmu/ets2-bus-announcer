@@ -1,6 +1,6 @@
 # 欧卡2客运报站（CoachAnnouncer）
 
-欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.6.1）：
+欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.6.2）：
 不修改游戏文件，在 WestPlay 车机上显示下一站、剩余距离和班次进度，并在合适的时机语音报站；可与百步地图协作，没装百步也能独立运行。
 
 适配基准：**WestPlay CN Vision 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。WestPlay 本体请从 [LucianLuu/WestPlay-CN-Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 下载。
@@ -21,7 +21,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.6.1），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
+| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.6.2），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
 | `CoachAnnouncer-Setup.exe`（Release 包内） | 单文件安装器（Node SEA，内嵌插件文件；免 Node.js，安装与 `patch` 子命令一体） |
 | `install.cmd` | 脚本版一键安装（需要 Node.js）：定位 WestPlay、复制插件、登记 `plugins.json`、检测到百步时自动打协作补丁 |
 | `patch-baibu.cmd` | 给百步地图打/还原「语音协作」补丁；同目录有 `CoachAnnouncer-Setup.exe` 时自动转交 `CoachAnnouncer-Setup.exe patch` |
@@ -29,13 +29,13 @@
 | `INSTALL-ZH.txt`、`Uninstall-CoachAnnouncer.cmd` | 旧版 0.7.3 的安装/卸载说明 |
 | `PLAN-*.md` | 插件重构规划与设计记录 |
 
-Release 压缩包 `coachannouncer-v1.6.1.zip` 只包含当前 WestPlay 插件及其安装脚本，不含旧版 C++ 源码。
+Release 压缩包 `coachannouncer-v1.6.2.zip` 只包含当前 WestPlay 插件及其安装脚本，不含旧版 C++ 源码。
 
 ## 安装（WestPlay 插件）
 
 需要：已安装 [WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 3.1.0 或更新版本（车机）、Windows 10/11 x64。使用 `CoachAnnouncer-Setup.exe` 时不需要 Node.js；从源码目录用 `install.cmd` 安装时需要 [Node.js](https://nodejs.org/)。
 
-1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 `coachannouncer-v1.6.1.zip` 并解压。
+1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 `coachannouncer-v1.6.2.zip` 并解压。
 2. **推荐双击 `CoachAnnouncer-Setup.exe`**（单文件，已内嵌插件运行时文件与安装/补丁逻辑，不需要另装 Node.js）。它和脚本版做同样的事：
    - 定位 WestPlay 安装目录（`--dir` / 环境变量 `WESTPLAY_DIR` / 注册表 / 常见路径）；
    - 把内嵌插件复制到 `<WestPlay 安装目录>\ui\plugins\coachannouncer`（覆盖升级）；

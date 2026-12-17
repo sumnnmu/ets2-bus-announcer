@@ -66,6 +66,8 @@ jobs:
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           Write-Output "zip=$zip" >> $env:GITHUB_OUTPUT
           Write-Output "sha256=$hash"
+      - name: Generate release notes
+        run: node westplay-plugin/tools/release-notes.mjs --out release-notes.md
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -73,9 +75,12 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $zip = "${{ steps.pack.outputs.zip }}"
+          $notes = "release-notes.md"
           $ErrorActionPreference = 'Continue'
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "客运报站 $tag" --generate-notes
+            gh release create $tag $zip --title "客运报站 $tag" --notes-file $notes
+          } else {
+            gh release upload $tag $zip --clobber
+            gh release edit $tag --notes-file $notes --title "客运报站 $tag"
           }
-          gh release upload $tag $zip --clobber
