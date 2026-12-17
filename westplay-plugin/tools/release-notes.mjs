@@ -101,7 +101,9 @@ npm run build:exe
 
 ## 卸载
 
-先用 \`${setupExe} patch --restore\` 还原百步（如装过补丁），再删除
+安装后可在 Windows「设置 → 应用 → 安装的应用」找到「客运报站」直接卸载：会自动还原百步地图语音协作补丁、从 \`plugins.json\` 移除登记并删除插件目录。
+
+手动卸载（例如卸载项已被清理）：先用 \`${setupExe} patch --restore\` 还原百步（如装过补丁），再删除
 \`<WestPlay 安装目录>\\ui\\plugins\\coachannouncer\`，并从 \`plugins.json\` 中移除 \`coachannouncer\`。
 `;
 
