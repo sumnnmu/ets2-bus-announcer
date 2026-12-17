@@ -18,7 +18,7 @@ jobs:
           node-version: 24
       - name: Install dev dependencies
         working-directory: westplay-plugin
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Check tag matches plugin version
         shell: pwsh
         run: |

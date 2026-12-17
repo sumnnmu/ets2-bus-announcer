@@ -15,7 +15,7 @@ jobs:
           node-version: 24
       - name: Install dev dependencies
         working-directory: westplay-plugin
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Typecheck
         working-directory: westplay-plugin
         run: npm run typecheck
@@ -32,7 +32,7 @@ jobs:
           node-version: 24
       - name: Install dev dependencies
         working-directory: westplay-plugin
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Build single-file installer
         working-directory: westplay-plugin
         run: npm run build:exe
