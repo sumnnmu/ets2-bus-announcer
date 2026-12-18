@@ -32,7 +32,14 @@ export { CLIP_MS, CORE_MS, BRIEF_MS };
 
 /** @type {Record<ClipKind, number>} */
 const PRIORITY = { welcome: 1, approaching: 2, next: 3, terminal_soon: 4, arrive: 5, finish: 6 };
+/** 预测路径的让路等待上限。 */
 const YIELD_WAIT_MS = 8000;
+/**
+ * 事实信号（wp-voice-busy 的 baibu-voice）证明百步真的还在播时的等待上限。
+ * 实机 11:52：百步连播「转弯 + 环岛 + 加油」几段复合提示超过 8 秒，8 秒一到我们起播，
+ * 立刻又被百步的 playing 暂挂，等于白等；放宽到 15 秒等它收口，再播就干净了。
+ */
+const YIELD_FACT_WAIT_MS = 15000;
 /** 到站判定：进站 80 m 内且停稳（或 40 m 内没速度信息）。 */
 const ARRIVE_STOP_M = 80;
 /**
@@ -90,7 +97,7 @@ function blankView() {
   /**
    * @param {{
    *   speak: (kind: ClipKind, name: {slug: string, name: string, brief?: boolean, form: 'full'|'core'|'name'}) => unknown,
-   *   shouldYield?: () => {yield: boolean, reason: string, nextIn?: number | null},
+   *   shouldYield?: () => {yield: boolean, reason: string, nextIn?: number | null, playing?: boolean | null},
    *   durationOf?: (kind: ClipKind, form: 'full'|'core'|'name') => number,
    *   onView?: (view: any) => void,
    *   onSilence?: () => void,
@@ -421,16 +428,6 @@ export function createAnnouncer(options) {
   function flush(t) {
     if (!pending) return;
 
-    // 正常最多等 yieldWaitMs（8 秒）就该播了。超过 12 秒还没播，说明被什么卡住了，记一行。
-    if (t - pending.queuedAt > 12000 && t - pending.queuedAt < 12100 + 250) {
-      log(
-        `排队 ${((t - pending.queuedAt) / 1000).toFixed(1)}s 未播 · ${pending.kind} · ready 差 ${Math.max(
-          0,
-          Math.round((playingUntil - t) / 1000),
-        )}s · 上一条=${playingKind || '(无)'}`,
-      );
-    }
-
     // 上一条还没说完：只有更急的（或砍寒暄）才能插，否则等它播完。
     // playingActive 是真实播报状态：被百步暂挂时实际结束会晚于名义 playingUntil，
     // 此时仍算在播，避免按名义时长提前接话把长播报尾部切掉。
@@ -443,6 +440,23 @@ export function createAnnouncer(options) {
     }
 
     const verdict = shouldYield();
+    // 事件信号只说明百步真的在出声/排队，预测路径才有"下一句几秒后开口"；
+    // 事实说明它确实还在播时放宽等待上限，别卡在复合提示中间起播又被暂挂。
+    const playing = 'playing' in verdict ? verdict.playing : undefined;
+    const factSpeaking = verdict.reason === 'baibu-voice' && playing !== false;
+    const waitCap = factSpeaking ? YIELD_FACT_WAIT_MS : yieldWaitMs;
+
+    // 正常最多等 waitCap 就该播了。超过上限 4 秒还没播，说明被什么卡住了，记一行。
+    const overdue = pending.queuedAt + waitCap + 4000;
+    if (t - overdue >= 0 && t - overdue < 250) {
+      log(
+        `排队 ${((t - pending.queuedAt) / 1000).toFixed(1)}s 未播 · ${pending.kind} · ready 差 ${Math.max(
+          0,
+          Math.round((playingUntil - t) / 1000),
+        )}s · 上一条=${playingKind || '(无)'}`,
+      );
+    }
+
     /**
      * 到站优先（用户定的 A）：客运广播是服务承诺，车已停/已进站就完整播完，
      * 不让路、不精简、也不因百步在报"已到达目的地"而省略。代价是那几秒会盖住导航，
@@ -461,7 +475,7 @@ export function createAnnouncer(options) {
       return;
     }
 
-    if (!stopFirst && verdict.yield && t < pending.deadline) {
+    if (!stopFirst && verdict.yield && t < pending.queuedAt + waitCap) {
       setYield(verdict.reason);
       return;
     }

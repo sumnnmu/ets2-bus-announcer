@@ -176,15 +176,17 @@ export function activate(raw) {
     const verdict = baibu.speaking();
     if (verdict.busy !== lastYield) {
       lastYield = verdict.busy;
-      api.log(
-        verdict.busy
-          ? `让路开始 · ${verdict.reason} · 它下一句 ${
-              verdict.nextIn === null ? '未知' : `${(verdict.nextIn / 1000).toFixed(1)}s`
-            }`
-          : '让路结束 · 可以说话',
-      );
+      // 事实信号只告诉"它忙/在播"，没有"下一句几秒后开口"的预测；直接写它正在做什么，
+      // 别再打一个容易误解的「它下一句 未知」。
+      const why =
+        verdict.reason === 'baibu-voice'
+          ? verdict.playing === false
+            ? '它有待播'
+            : '它正在说'
+          : `它下一句 ${verdict.nextIn === null ? '未知' : `${(verdict.nextIn / 1000).toFixed(1)}s`}`;
+      api.log(verdict.busy ? `让路开始 · ${verdict.reason} · ${why}` : '让路结束 · 可以说话');
     }
-    return { yield: verdict.busy, reason: verdict.reason, nextIn: verdict.nextIn };
+    return { yield: verdict.busy, reason: verdict.reason, nextIn: verdict.nextIn, playing: verdict.playing };
   };
 
   const announcer = createAnnouncer({

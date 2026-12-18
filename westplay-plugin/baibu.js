@@ -192,7 +192,7 @@ export function createBaibu(options = {}) {
    * 它现在在说话吗？返回"还要占多久"，而不只是一个布尔。
    * nextIn 是"它下一句大概多久后开口"：我们自己的播报有 9.7 秒长，
    * 起播时安静不代表说完了还安静，所以要能预判下一次窗口。
-   * @returns {{busy: boolean, reason: string, until: number, waitMs: number, seconds: number | null, nextIn: number | null}}
+   * @returns {{busy: boolean, reason: string, until: number, waitMs: number, seconds: number | null, nextIn: number | null, playing?: boolean | null}}
    */
   function speaking() {
     const t = now();
@@ -295,6 +295,8 @@ export function createBaibu(options = {}) {
         waitMs: BUSY_FRESH_MS,
         seconds,
         nextIn: null,
+        // 给调用方看的事实：真的在出声（playing=true）还是只是队列里有待播。
+        playing: truth.playing,
       };
     }
 

@@ -342,6 +342,25 @@ assert.equal(waited.length, 1, '超过 8 秒照播');
 assert.equal(waiter.view.yield, 'timeout');
 assert.equal(waited[0].form, 'full', '没有速度信息就完整播，不因为"等久了"砍内容');
 
+// 事实信号（baibu-voice）证明百步真的还在播：8 秒不抢话，放宽到 15 秒上限再照播。
+// 实机 11:52：复合提示连播超过 8 秒，8 秒一到起播立刻被暂挂，等于白等。
+now = 67_000;
+const factWaited = [];
+verdict = { yield: true, reason: 'baibu-voice', playing: true, nextIn: null };
+const factWaiter = createAnnouncer({
+  speak: (kind, name) => factWaited.push({ kind, form: name.form }),
+  shouldYield: () => verdict,
+  now: () => now,
+});
+factWaiter.tick(trip);
+now += 8000;
+factWaiter.tick(trip);
+assert.equal(factWaited.length, 0, '事实信号:百步还在播时 8 秒不抢话');
+now += 7000;
+factWaiter.tick(trip);
+assert.equal(factWaited.length, 1, '等满 15 秒上限照播');
+assert.equal(factWaiter.view.yield, 'timeout');
+
 // 它一安静就立刻播，不等满
 now = 20_000;
 const quick = [];
@@ -926,6 +945,10 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   assert.equal(talking.busy, true, '它在说话，就算离路口很远也要让');
   assert.equal(talking.reason, 'baibu-voice', '理由要能和预测区分开');
   assert.equal(talking.nextIn, null, '正在说这一句时，"下一句何时开口"无从得知');
+
+  // v4 补丁的 playing 要透传给上层：日志用它区分"它正在说"与"它有待播"。
+  bus.set(BUSY, JSON.stringify({ v: 1, at: t, busy: true, playing: true, queued: 0 }));
+  assert.equal(voice.speaking().playing, true, '事实上报"真的在出声"时要透传 playing');
 
   // 反过来：它在窗口边缘（预测会 hold），但补丁说"我已经闭嘴了"——立刻可播。
   bus.set(FEED, JSON.stringify({ at: t, route: true, turn: 'left', distance: 300, speed: 50 }));

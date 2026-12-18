@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.6.5
+# 客运报站 · WestPlay 车机插件 1.6.6
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
 
@@ -7,6 +7,11 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 主屏有「客运报站」应用：看下一站、剩余距离、班次进度，调设置、试听
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
+
+## 1.6.6 变化
+
+- 事实信号（`wp-voice-busy` 的 `baibu-voice`）生效时，让路等待上限从 8 秒放宽到 15 秒：百步连播复合提示超过 8 秒时不再「超时起播、立刻被暂挂」，等它说完再播。
+- 日志「让路开始」在事实信号下改为输出「它正在说 / 它有待播」，不再显示误导性的「它下一句 未知」。
 
 ## 1.6.5 变化
 
@@ -62,8 +67,8 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.5.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.5.exe patch --restore` 等补丁子命令。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.6.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.6.exe patch --restore` 等补丁子命令。
 安装后会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
@@ -129,7 +134,9 @@ targetName = 奥良                  → 界面显示
    开着时再用 `baibu-cluster` 的 `distance / speed / change` **算出它张嘴的那几秒**。
    百步的播报时机是秒数驱动的（`far 40 / near 14 / now 4` 秒），所以跨过这三个门槛就是它开始说话的那一刻，
    比"距路口 250 m 内就算占麦"准得多——后者在 50 km/h 是 18 秒、90 km/h 是 10 秒，窗口随车速飘。
-   让路最多等 8 秒，期间一安静就播、不等满。**说多长不看等了多久，看还来不来得及**（见下）。
+   让路最多等 8 秒，期间一安静就播、不等满；打了协作补丁且事实信号表明百步真的在播时放宽到 15 秒，
+   等它把复合提示说完再播（实机 11:52：`让路开始 · baibu-voice · 它正在说` 8 秒后超时起播又被暂挂）。
+   **说多长不看等了多久，看还来不来得及**（见下）。
    **距离兜底也按边沿算**：车速缺失时退回 `distance < TURN_WINDOW_M` 判定，但只在"刚进入范围"那一下占麦。
    车停着时 distance 不变，每 tick 续 4 秒会变成永久让路（实机 18:38：`让路开始 · baibu-turn · 它下一句 未知`
    之后再没有`让路结束`，整段没播报）。
@@ -230,14 +237,14 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.6.5.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.5.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.6.6.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.6.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.5.exe patch`、`CoachAnnouncer-Setup-v1.6.5.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.5.exe patch --restore`、
-`CoachAnnouncer-Setup-v1.6.5.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.6.exe patch`、`CoachAnnouncer-Setup-v1.6.6.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.6.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.6.6.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
@@ -250,7 +257,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.5
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.6.5`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.6.6`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
