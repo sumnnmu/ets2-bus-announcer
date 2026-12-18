@@ -56,6 +56,48 @@ function text(value) {
 }
 
 /**
+ * 节点坐标 → 目的地方位键（约 20 m 精度）。
+ * 中途绕去加油站等导致重新规划路线时终点节点不变；取整吸收浮点/端点微差。
+ * @param {unknown} position
+ */
+function placeKey(position) {
+  if (!Array.isArray(position) || position.length < 2) return '';
+  const x = Number(position[0]);
+  const z = Number(position.length >= 3 ? position[2] : position[1]);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return '';
+  return `${Math.round(x / 20)}:${Math.round(z / 20)}`;
+}
+
+/**
+ * 目标站身份：跨"中途重新规划路线"稳定。
+ * 不能含 stopNode（路线重算后节点编号全变）和 slug/name（兜底站名可能晚一帧才填），
+ * 只用 段号 + 本段目标 + 该站后面还剩几站（重算后已走过的站被裁掉时也稳定）。
+ * @param {any} trip
+ */
+export function stopKeyOf(trip) {
+  const stage = finite(trip?.stageIndex) ?? -1;
+  const target = text(trip?.stageTarget);
+  const count = finite(trip?.stopCount) ?? 1;
+  const index = finite(trip?.stopIndex) ?? 0;
+  const after = Math.max(0, count - 1 - index);
+  return `${stage}|${target}|${after}`;
+}
+
+/**
+ * 这一腿/这一单的键：中途重新规划路线不变，换段或换单才变。
+ * 与 routeKeyOf 不同——后者是几何路线指纹，绕路重算就会变。
+ * @param {any} trip
+ */
+export function legKeyOf(trip) {
+  const routeId = text(trip?.routeId);
+  const stage = finite(trip?.stageIndex) ?? -1;
+  const count = finite(trip?.stageCount) ?? 0;
+  const target = text(trip?.stageTarget);
+  const end = text(trip?.endKey);
+  return `${routeId}|${stage}|${count}|${target}|${end}`;
+}
+
+/**
  * 当前班次。实机结构：
  *   coach    = { currentStage, stageArrival, stageCount }
  *   stages[i]= { source, sourceName, target, targetName, distance, travelled, due, stageTime }
@@ -85,6 +127,10 @@ export function stageOf(state) {
 /**
  * 站表来源，按可靠性排序。返回的 fallback=true 表示宿主没给站表，
  * 这里把路线末端当成唯一一站（至少还能报终点）。
+ *
+ * 不用 `state.routeStops`：实机（12-18 12:45-12:57）它是导航途经点（加油站、路线起点节点 0），
+ * 不是客运站。用它会把加油站当终点提前播报，或在加油站重算路线后把节点 0 当到站（距 0 m）。
+ * 节点 0 是路线起点（就是算路时的当前位置），不可能是"下一站"。
  * @param {any} state
  * @returns {{stops: number[], source: string, fallback: boolean}}
  */
@@ -96,18 +142,17 @@ export function resolveStops(state) {
   const tables = [
     ['route.coachStops', route.coachStops],
     ['coach.coachStops', state.coach?.coachStops],
-    ['state.routeStops', state.routeStops],
   ];
   for (const [source, table] of tables) {
     if (!Array.isArray(table) || table.length === 0) continue;
     const stops = table
-      .filter((value) => Number.isInteger(value) && value >= 0)
+      .filter((value) => Number.isInteger(value) && value > 0)
       .sort((a, b) => a - b);
     if (stops.length > 0) return { stops, source, fallback: false };
   }
 
   const activeEnd = finite(route.activeEnd) ?? finite(state.coach?.activeEnd);
-  if (activeEnd !== null) return { stops: [activeEnd], source: 'activeEnd', fallback: true };
+  if (activeEnd !== null && activeEnd > 0) return { stops: [activeEnd], source: 'activeEnd', fallback: true };
 
   const count = Array.isArray(route.distances) ? route.distances.length : 0;
   if (count > 0) return { stops: [count - 1], source: 'route.end', fallback: true };
@@ -214,9 +259,10 @@ export function readTrip(state, real) {
     }
   }
 
-  return {
+  const trip = {
     routeId: text(route.id),
     routeKey: routeKeyOf(route),
+    endKey: placeKey(route.nodes[route.nodes.length - 1]?.position),
     nextNode: next,
     stopNode: stop,
     stopIndex: stops.indexOf(stop),
@@ -245,6 +291,7 @@ export function readTrip(state, real) {
     speed: finite(telemetry?.speed),
     speedLimit: finite(telemetry?.speedLimit),
   };
+  return { ...trip, stopKey: stopKeyOf(trip), legKey: legKeyOf(trip) };
 }
 
 /**

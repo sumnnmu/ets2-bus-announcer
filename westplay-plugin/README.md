@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.6.6
+# 客运报站 · WestPlay 车机插件 1.6.10
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
 
@@ -7,6 +7,22 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 主屏有「客运报站」应用：看下一站、剩余距离、班次进度，调设置、试听
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
+
+## 1.6.10 变化
+
+- 到站播报 `finish` 即使百步确实在忙、或等「已到达」提示超时后也保持完整播报（不再压成 `core`）：到站类统一不让路、不精简，撞上百步时由播放层暂挂让位，它说完接着播。
+
+## 1.6.9 变化
+
+- 修复到站播报 `finish` 尾句被整段跳过：百步事实信号为「可播报 / clear」时不再按预测的 `nextIn` 压成 `core`，只有百步确实在忙（含等到达提示超时）才精简，否则完整播「前句 + 站名 + 尾句」。
+
+## 1.6.8 变化
+
+- 修复把导航途经点当成客运站的问题：`state.routeStops` 实机是导航途经点（含加油站与路线起点节点 0，不是站表），不再作为站表来源；同时忽略站表里的节点 0（路线起点）。此前中途拐进加油站会按途经点误报终点预告，重算路线后在加油站恢复行程会把节点 0 当到站（距 0 m 直接播 `arrive`）。
+
+## 1.6.7 变化
+
+- 修复中途停靠加油站（游戏重新规划路线）时同一站被当成新站再播一遍：去重键改用目标站身份（段号 + 段目标 + 剩余站数），同腿绕路重算保留已播记录，只有换段/换单才清空。
 
 ## 1.6.6 变化
 
@@ -67,8 +83,8 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.6.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.6.exe patch --restore` 等补丁子命令。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.10.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.10.exe patch --restore` 等补丁子命令。
 安装后会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
@@ -109,7 +125,8 @@ Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.6.exe`** 是单文件版（
 切换立即生效并写入 `api.storage`，重启后保持。
 不用站点坐标算距离；站节点坐标只用来在折线上找里程。
 
-站表优先级：`route.coachStops` → `coach.coachStops` → `routeStops` → `activeEnd` → 路线末端。
+站表优先级：`route.coachStops` → `coach.coachStops` → `activeEnd` → 路线末端。
+`state.routeStops` 是导航途经点（实机出现过加油站节点与路线起点节点 0），不是客运站，已排除；站表里的节点 0（路线起点）也会被忽略。
 没有站表时退化为「只报终点站」，日志会写明 `fallback`，不会整趟静默。
 
 站名只认 `schedule.stages[currentStage]`：
@@ -164,9 +181,10 @@ targetName = 奥良                  → 界面显示
 3. **到站提示单独识别**：百步的 `turn.*.arrive`（前方 50/100/…/20 km 到达目的地）和 `arrived`
    是**按距离**报的，不在 40/14/4 秒窗口里，靠秒数永远预测不到。所以终点前 250 m 内一律认它占麦
    （远处也挂着 `arrive` 时不认，否则全程说不了话）。
-4. **到站优先，但不跟"已到达"抢话**：`finish` 不排队等转向，`before + 站名` 必说。
-   百步正在报 `baibu-arrive`（"已到达目的地附近"）时先等它说完（≤4 s），然后只播核心句（2.6 s）；
-   周边确认安静才完整播 13 s。两条一起说"到了"是最刺耳的重叠——实机 14:05 的终点就是这样。
+4. **到站优先，但不跟"已到达"抢话**：`finish` / `arrive` 不让路、不精简，始终完整播「前句 + 站名 + 尾句」。
+   百步正在报 `baibu-arrive`（"已到达目的地附近"）时先等它说完（≤4 s）；
+   百步确实在忙时也完整播（1.6.10），撞上由播放层暂挂让位、它说完接着播。
+   两条一起说"到了"是最刺耳的重叠——实机 14:05 的终点就是这样。
    尾段 `after`（10.4 s 客套）**要么整段说、要么整段跳过**，绝不中途切（1.1.3 切在 0.4 秒处，听着像卡带）。
 5. **音量按用户设置**：百步是满音量，我们不再固定压到 0.85 ↔ 0.68；只有真的重叠时才降到 0.5。
 6. **信息借用**：报站页的「当前路段」来自 `baibu-cluster.towards`，读不到就不显示。
@@ -237,14 +255,14 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.6.6.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.6.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.6.10.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.10.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.6.exe patch`、`CoachAnnouncer-Setup-v1.6.6.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.6.exe patch --restore`、
-`CoachAnnouncer-Setup-v1.6.6.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.10.exe patch`、`CoachAnnouncer-Setup-v1.6.10.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.10.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.6.10.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
@@ -257,7 +275,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.6
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.6.6`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.6.10`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
@@ -330,7 +348,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.6
   固定 600 m 在 30 km/h 会提前 72 秒说话，在 90 km/h 只有 24 秒；没速度信息时退回设置距离
 - **到站要停稳**：末站 80 m 内、`speed < 1 m/s` 才报 `finish`；真开过站由 `passed` 兜底
 - **贴站接单不啰嗦**：接上任务时已在提前量内，直接报"即将到站"，跳过"下一站"
-- 同一站同一类只播一次，换单清空
+- 同一站同一类只播一次，换单清空；中途绕路（如进加油站）导致游戏重新规划路线时，去重键按目标站身份（段号 + 段目标 + 剩余站数）而不是站节点号，路线指纹变化不会把同一站再报一遍
 - **输入节流**：宿主 store 每帧（30 fps）推送，按 250 ms 节流后再跑判定（界面也跟着只刷新 4 次/秒）；
   百步的两份 localStorage 按"原文串"缓存解析结果，内容没变不重复 `JSON.parse`
 - **播报之间不互相腰斩**：`minGap` 只管"开始到开始"，真正的间隔按片段时长算（`playingUntil`）；

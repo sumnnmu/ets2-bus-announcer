@@ -13,7 +13,7 @@
  *   - 可见状态：每次 tick 把 view 交给界面
  */
 
-import { tripKeyOf } from './trip.js';
+import { stopKeyOf, legKeyOf } from './trip.js';
 import {
   CLIP_MS,
   CORE_MS,
@@ -129,8 +129,12 @@ export function createAnnouncer(options) {
   let welcomeOn = welcome;
   /** @type {Set<string>} */
   let announced = new Set();
-  let tripKey = '';
-  let lastStopNode = /** @type {number | null} */ (null);
+  /** 这一腿/这一单的键（不含几何路线指纹）：绕路重算不清去重，换段/换单才清。 */
+  let legKey = '';
+  /** 当前几何路线的指纹：只用于换段竞态守卫与重置 reached。 */
+  let routeKey = '';
+  /** 上一个处理过的目标站身份（stopKeyOf）：绕路重算后节点号变了也不算换站。 */
+  let lastStopKey = /** @type {string | null} */ (null);
   let lastAt = 0;
   /**
    * 上一条的预计结束时间与类型：播报之间不能互相腰斩。
@@ -156,7 +160,7 @@ export function createAnnouncer(options) {
   let welcomeStageCount = 0;
   let welcomeStageIndex = -1;
   /**
-   * @type {null | {kind: ClipKind, key: string, slug: string, name: string, stopNode: number, deadline: number, queuedAt: number, form: 'full'|'core'|'name'}}
+   * @type {null | {kind: ClipKind, key: string, stopKey: string, slug: string, name: string, stopNode: number, deadline: number, queuedAt: number, form: 'full'|'core'|'name'}}
    */
   let pending = null;
   /**
@@ -260,8 +264,11 @@ export function createAnnouncer(options) {
 
     const incoming = trip.metres <= reachOf(trip);
 
-    if (trip.stopNode !== lastStopNode) {
-      lastStopNode = trip.stopNode;
+    // 换站看"目标站身份"而不是节点号：中途绕去加油站重新规划路线后节点号会变，
+    // 但目标还是同一站，不能当成新的一站再喊一遍"下一站"。
+    const stopKey = stopKeyOf(trip);
+    if (stopKey !== lastStopKey) {
+      lastStopKey = stopKey;
       if (!trip.isLast || !lastLeg) {
         // "下一站是 X" 是线路信息，换站就该说；已经贴站了就直接说"即将到站"，省一句。
         // 中途站（非最后一段的终点）同样按普通站处理。
@@ -286,7 +293,8 @@ export function createAnnouncer(options) {
    * @param {number} t
    */
   function queue(kind, trip, t) {
-    const key = `${trip.stopNode}:${kind}`;
+    const stopKey = stopKeyOf(trip);
+    const key = `${stopKey}:${kind}`;
     if (announced.has(key)) return;
     if (pending) {
       if (PRIORITY[pending.kind] > PRIORITY[kind]) return;
@@ -297,6 +305,7 @@ export function createAnnouncer(options) {
     pending = {
       kind,
       key,
+      stopKey,
       slug: trip.slug,
       name: trip.name,
       stopNode: trip.stopNode,
@@ -313,7 +322,7 @@ export function createAnnouncer(options) {
    * @param {NonNullable<ReturnType<import('./trip.js').readTrip>>} trip
    */
   function stillValid(job, trip) {
-    if (trip.stopNode !== job.stopNode) return false;
+    if (stopKeyOf(trip) !== job.stopKey) return false;
     if (job.kind === 'finish' || job.kind === 'arrive') return trip.passed || trip.metres <= FINISH_GRACE_M;
     if (job.kind === 'approaching') return !trip.passed && trip.metres > ARRIVE_METRES;
     return !trip.passed;
@@ -370,7 +379,8 @@ export function createAnnouncer(options) {
    *   余量 > 完整时长 + 3 秒 → 完整播（等它说完都够）
    *   余量够说核心句        → 前句 + 站名（保住"什么事 + 哪一站"）
    *   只剩几秒              → 只报站名
-   * 到站广播（stopFirst）永远完整。
+   * 到站广播（stopFirst）不按"百步下一句还有几秒"的预测砍尾段（实机 13:14 终点停在勒阿弗尔：
+   * 百步事实信号是 clear，仅因预测 nextIn 较近就被压成 core，尾句整段没播）。
    * @param {NonNullable<typeof pending>} job
    * @param {boolean} stopFirst
    * @param {{yield: boolean, reason?: string, nextIn?: number | null}} verdict
@@ -379,18 +389,10 @@ export function createAnnouncer(options) {
     const full = durationOf(job.kind, 'full');
     if (full <= 0) return 'full';
 
-    if (job.kind === 'arrive') {
-      // 到站优先：不停顿也不精简——"各位旅客，[站名]到了，请带好随身物品，从后门依次下车。"整句说。
-      // 之前百步下一句快开口时会把它压成 0.7 s 光站名（听不出是"到了"）；播放层本就会在
-      // 百步真出声时暂挂、它说完接回，所以没必要砍。
-      return 'full';
-    }
-
     if (stopFirst) {
-      // 到站广播 13 秒，太长：只有确认这一段安静（它不忙、下一句还很远）才完整播，
-      // 否则只说"已到达 + 站名"（2.6 秒），别整段盖住它的转向/到达提示。
-      const far = typeof verdict.nextIn !== 'number' || verdict.nextIn > full + 2000;
-      return !verdict.yield && far ? 'full' : 'core';
+      // 到站优先：不让路、不精简——中途到站 arrive 与终点 finish 都完整播「前句 + 站名 + 尾句」。
+      // 百步确实在忙也照样完整说：撞上时播放层会暂挂让位，它说完接着播，不拿"它在忙"换砍尾段。
+      return 'full';
     }
 
     const core = durationOf(job.kind, 'core');
@@ -534,8 +536,9 @@ export function createAnnouncer(options) {
 
     if (!trip) {
       pending = null;
-      lastStopNode = null;
-      tripKey = '';
+      lastStopKey = null;
+      legKey = '';
+      routeKey = '';
       reached = null;
       announced.clear();
       clearPlaying();
@@ -584,20 +587,33 @@ export function createAnnouncer(options) {
       speedLimit: trip.speedLimit,
     };
 
-    const nextKey = tripKeyOf(trip);
-    if (nextKey !== tripKey) {
-      tripKey = nextKey;
+    // 换段/换单才清去重；中途绕路（如进加油站）重新规划路线只换了几何路线指纹，
+    // 目标站还是同一站，announced / lastStopKey 必须保留，否会把同一站再报一遍。
+    const tripRouteKey = trip.routeKey ?? '';
+    const nextLegKey = legKeyOf(trip);
+    if (nextLegKey !== legKey) {
+      // 换段竞态：宿主先推进 stage（段号/目标已变）而 route 还是上一段旧路线，
+      // 此时 reached 要留着继续拦住旧路线残影，等 routeKey 变化再清。
+      const staleRace =
+        !!reached &&
+        reached.routeKey === tripRouteKey &&
+        reached.stopNode === trip.stopNode &&
+        reached.stageIndex < trip.stageIndex;
+      legKey = nextLegKey;
       announced.clear();
-      lastStopNode = null;
+      lastStopKey = null;
       lastAt = 0;
       pending = null;
-      reached = null;
       thinWarned = false;
+      if (!staleRace) reached = null;
+    }
+    if (tripRouteKey !== routeKey) {
+      routeKey = tripRouteKey;
+      reached = null;
     }
 
     // 记录"已到达当前站"的快照（暂停时也要记，恢复后照样能认出换段竞态）。
     // 同一路线同一节点只记第一次到达的段号，段号后来推进了但路线没换 → eventOf 暂缓判定。
-    const tripRouteKey = trip.routeKey ?? '';
     if (trip.passed || (trip.metres <= ARRIVE_STOP_M && stoppedNow(trip))) {
       if (!reached || reached.routeKey !== tripRouteKey || reached.stopNode !== trip.stopNode) {
         reached = { routeKey: tripRouteKey, stopNode: trip.stopNode, stageIndex: trip.stageIndex };
@@ -668,6 +684,7 @@ export function createAnnouncer(options) {
         pending = {
           kind: 'welcome',
           key: 'trip:welcome',
+          stopKey: stopKeyOf(trip),
           slug: trip.slug,
           name: trip.name,
           stopNode: trip.stopNode,
