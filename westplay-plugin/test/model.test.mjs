@@ -258,6 +258,69 @@ now += 1000;
 welcomeAnnouncer.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 400, stopCount: 6 });
 assert.deepEqual(welcomeOrder, ['welcome', 'terminal_soon'], '5.3 秒说完整句才让位');
 
+// 欢迎语不能被首站 next 顶掉（实机 11:45：welcome 播到 4.8 s 被 next 切掉，尾段安全提醒整段没播）
+now = 25_000;
+const welcomeNext = [];
+const welcomeNextAnnouncer = createAnnouncer({
+  speak: (kind) => welcomeNext.push(kind),
+  shouldYield: () => ({ yield: false, reason: 'clear' }),
+  now: () => now,
+  welcome: true,
+});
+welcomeNextAnnouncer.tick({ ...trip, metres: 5000, stopCount: 6 });
+assert.deepEqual(welcomeNext, ['welcome']);
+now += 2500;
+welcomeNextAnnouncer.tick({ ...trip, metres: 4800, stopCount: 6 });
+now += 3000;
+welcomeNextAnnouncer.tick({ ...trip, metres: 4500, stopCount: 6 });
+assert.deepEqual(welcomeNext, ['welcome'], '首站 next 是「开往 X」的重复信息，不能切 24 秒欢迎语');
+now += 20_000;
+welcomeNextAnnouncer.tick({ ...trip, metres: 4000, stopCount: 6 });
+assert.deepEqual(welcomeNext, ['welcome'], '欢迎语说完后不再补播重复的下一站');
+now += 2500;
+welcomeNextAnnouncer.tick({ ...trip, metres: 400, speed: 25, stopCount: 6 });
+assert.deepEqual(welcomeNext, ['welcome', 'approaching'], '首站进入提前量照常报即将到站');
+
+// 百步正在说时欢迎语先排队：下一 tick 的首站 next 不能在排队阶段把 welcome 替换掉
+now = 60_000;
+const welcomeYield = [];
+const welcomeYieldLogs = [];
+let busy = true;
+const welcomeYieldAnnouncer = createAnnouncer({
+  speak: (kind) => welcomeYield.push(kind),
+  shouldYield: () => (busy ? { yield: true, reason: 'baibu-turn', nextIn: 1000 } : { yield: false, reason: 'clear' }),
+  now: () => now,
+  log: (line) => welcomeYieldLogs.push(line),
+  welcome: true,
+});
+welcomeYieldAnnouncer.tick({ ...trip, metres: 5000, stopCount: 6 });
+assert.deepEqual(welcomeYield, [], '百步在说，欢迎语先排队');
+now += 500;
+welcomeYieldAnnouncer.tick({ ...trip, metres: 4800, stopCount: 6 });
+assert.ok(
+  !welcomeYieldLogs.some((line) => line.includes('播报替换')),
+  '首站 next 不能替换排队中的欢迎语',
+);
+busy = false;
+now += 500;
+welcomeYieldAnnouncer.tick({ ...trip, metres: 4500, stopCount: 6 });
+assert.deepEqual(welcomeYield, ['welcome'], '百步说完照常播完整欢迎语');
+
+// 欢迎语不按预测的 nextIn 精简（实机 11:50：它 7.5s 后开口 → welcome 改核心形态，安全提醒整段没播）
+now = 70_000;
+const welcomeForm = [];
+const welcomeFormAnnouncer = createAnnouncer({
+  speak: (kind, name) => welcomeForm.push({ kind, form: name.form }),
+  shouldYield: () => ({ yield: false, reason: 'baibu-clear', nextIn: 7500 }),
+  now: () => now,
+  welcome: true,
+});
+welcomeFormAnnouncer.tick({ ...trip, metres: 5000, stopCount: 6 });
+assert.deepEqual(welcomeForm, [{ kind: 'welcome', form: 'full' }], '预测的 nextIn 不能把欢迎语压成核心形态');
+now += 1000;
+welcomeFormAnnouncer.tick({ ...trip, metres: 4800, stopCount: 6 });
+assert.equal(welcomeForm.length, 1, '欢迎语播放期间不会被重复触发');
+
 // 欢迎语报的是终点站，不是出发站（实机里 welcome 说 vigo、到站说 a_coruna）
 now = 20_000;
 const welcomeNamed = [];

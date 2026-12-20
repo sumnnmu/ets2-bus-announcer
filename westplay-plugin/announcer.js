@@ -352,6 +352,9 @@ export function createAnnouncer(options) {
   function canPreempt(next, current, elapsed) {
     if (!current) return true;
     if (current === 'welcome') {
+      // 首站 next（「下一站 X」）与欢迎语第一句「本车开往 X」是同一信息，是重复播报：
+      // 绝不能让它在 4.8 秒后顶掉 24.9 秒的欢迎语，否则尾段安全提醒会被整段省略。
+      if (next === 'next') return false;
       if (elapsed < WELCOME_MIN_MS) return false;
       return PRIORITY[next] > PRIORITY.welcome;
     }
@@ -392,6 +395,11 @@ export function createAnnouncer(options) {
     if (stopFirst) {
       // 到站优先：不让路、不精简——中途到站 arrive 与终点 finish 都完整播「前句 + 站名 + 尾句」。
       // 百步确实在忙也照样完整说：撞上时播放层会暂挂让位，它说完接着播，不拿"它在忙"换砍尾段。
+      return 'full';
+    }
+    if (job.kind === 'welcome') {
+      // 欢迎语同理不精简：核心形态只剩"各位旅客，本车开往 X"，20 秒安全提醒整段没了。
+      // 预测的 nextIn 只说明百步可能开口，播放层会暂挂让位（实机 11:50 就是被 nextIn 压成 core）。
       return 'full';
     }
 
@@ -680,11 +688,16 @@ export function createAnnouncer(options) {
         welcomeRoute = orderKey;
         welcomeStageCount = trip.stageCount;
         welcomeStageIndex = trip.stageIndex;
+        const welcomeStopKey = stopKeyOf(trip);
         announced.add('trip:welcome');
+        // 欢迎语第一句「本车开往 X」已覆盖首站 next「下一站 X」：把首站 next 记为已播，
+        // 否则下一 tick 触发的 next 要么在排队时直接替换掉 welcome（百步正在说时），
+        // 要么在 4.8 秒后顶掉欢迎语，把后面 20 秒安全提醒整段省掉。
+        announced.add(`${welcomeStopKey}:next`);
         pending = {
           kind: 'welcome',
           key: 'trip:welcome',
-          stopKey: stopKeyOf(trip),
+          stopKey: welcomeStopKey,
           slug: trip.slug,
           name: trip.name,
           stopNode: trip.stopNode,

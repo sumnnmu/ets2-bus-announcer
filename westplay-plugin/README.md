@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.6.15
+# 客运报站 · WestPlay 车机插件 1.7.0
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的协作补丁（语音握手 + 百步 HUD 真实公里数，见「语音协作」）。
 
@@ -8,6 +8,11 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
 - 打了协作补丁后，百步导航 HUD 的剩余距离 / 剩余时间也按真实公里数显示
+
+## 1.7.0 变化
+
+- 修复开启「新单欢迎语」后欢迎语被首站 `next` 打断或替换的问题：欢迎语第一句「本车开往 X」与首站「下一站 X」是同一信息，首站 `next` 不再触发（也不会在百步正在说时替换掉排队中的欢迎语），欢迎语完整播完；到站预告、即将到站等更急的播报仍可正常让位。
+- 欢迎语不再被预测精简：即使百步预测几秒后要开口，`welcome` 也保持完整形态（前句 + 站名 + 安全提醒尾段），撞上时由播放层暂挂让位、说完续播（实机 11:50 仍被 `nextIn` 压成 `welcome(核心)`）。
 
 ## 1.6.15 变化
 
@@ -101,8 +106,8 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.15.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击弹出图形安装界面，确认输出目录后点「安装」即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.15.exe patch --restore` 等补丁子命令。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.7.0.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击弹出图形安装界面，确认输出目录后点「安装」即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.7.0.exe patch --restore` 等补丁子命令。
 安装后会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
@@ -273,14 +278,14 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.6.15.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.15.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.7.0.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.7.0.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.15.exe patch`、`CoachAnnouncer-Setup-v1.6.15.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.15.exe patch --restore`、
-`CoachAnnouncer-Setup-v1.6.15.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.7.0.exe patch`、`CoachAnnouncer-Setup-v1.7.0.exe patch --dry`、`CoachAnnouncer-Setup-v1.7.0.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.7.0.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
@@ -295,7 +300,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.1
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.6.15`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.7.0`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
@@ -363,7 +368,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.1
   剩余时间、到站提前量统一换成地图几何的真实米数（折线优先，其次实测比例/地图 scale；
   宿主没有地图时保留原始米数）。原始游戏米数仍在 `trip.gameMetres`，日志写出来源便于核对
 - **欢迎语报终点站**：用目标站而不是出发站（之前欢迎语说 vigo、到站说 a_coruna）
-- **欢迎语不许切半句**：它 24 秒太长，允许被更急的顶掉，但要先让"本车开往…"那半句说完（3.5 s）
+- **欢迎语不许被重复信息切掉**：它 24 秒太长，允许被更急的顶掉，但要先让"本车开往…"那半句说完（4.8 s）；首站 `next`（"下一站 X"）与欢迎语第一句重复，不再触发也不许顶掉欢迎语；欢迎语本身也不按预测精简（1.7.0）
 - **提前量按车速**：`reach = max(250, min(设置距离, 车速 × 25 s))`（米数均为真实米数）。
   固定 600 m 在 30 km/h 会提前 72 秒说话，在 90 km/h 只有 24 秒；没速度信息时退回设置距离
 - **到站要停稳**：末站 80 m 内、`speed < 1 m/s` 才报 `finish`；真开过站由 `passed` 兜底
