@@ -170,12 +170,19 @@ try {
   await rm(dir, { recursive: true, force: true });
 }
 
-// ---- 真实公里数 HUD 补丁：百步 entry.js ----
-// 锚点取自百步 2.1.7 的 WpLaneHud 的 trip 选择器。
+// ---- 真实公里数 HUD 补丁：百步 entry.js + baibu-cluster.js ----
+// 锚点取自百步 2.1.7 的 WpLaneHud trip/转向选择器与 wpClusterFeed。
 const HUD_FIXTURE = `export default async function activate(api) {
 const wpPaused = state => (state.telemetry?.paused ?? false) && !state.menuGone || !state.gameShown;
 
 function wpSameRoute(shown, route) { return !!shown && (shown.route === route || shown.id === route?.id); }
+const wpH = (type, props, ...children) => ({ type, props, children });
+function WpJunctionCard() {}
+function wpLaneMeasure(text) {
+  const match = /^([\\d.,]+)\\s*(.*)$/.exec(text ?? '');
+  if (!match) return [text ?? '', ''];
+  return [match[1], { m: '米', km: '公里' }[match[2]] ?? match[2]];
+}
 
 function hudTrip(state, telemetry, clock, text) {
     const minutes = telemetry.navigationTime / 60;
@@ -184,33 +191,104 @@ function hudTrip(state, telemetry, clock, text) {
       api.ui.format.formatTripTime(minutes, text).replace(/\\s+/g, ''), api.ui.format.formatTripDistance(telemetry.navigationDistance, text.decimal, state.mph),
       Math.round((1 - telemetry.navigationDistance / total) * 200) / 200];
 }
-return { hudTrip, realTrip: caRealTrip };
+function hudTurn(api) {
+  const instruction = '直行';
+  const lanes = null, guide = null, dashboard = false;
+  const { step, distance } = api.navigation.useGuidance();
+  const [value, unit] = wpLaneMeasure(distance);
+  const junctionCard = dashboard ? null : wpH(WpJunctionCard, { step, distance, laneView: !!lanes, lanes: guide?.lanes ?? null });
+    wpH('section', { className: 'wp-hud-turn', 'aria-label': step ? \`\${distance} \${instruction}\` : '车道级巡航' },
+    value, unit);
+  return { value, unit, junctionCard };
+}
+function wpClusterFeed({ state, telemetry, next, road }) {
+  const hasRoute = state.route !== null && (telemetry.navigationDistance ?? 0) > 0;
+  let arriveAt = null;
+  try { if (hasRoute && (telemetry.navigationTime ?? 0) > 0) arriveAt = api.ui.format.formatGameTime(Math.round(api.ui.format.cabClock(telemetry, state.clockShift ?? 0) + telemetry.navigationTime / 60)); } catch {}
+  const maneuver = next?.step?.kind === 'turn' ? next.step.maneuver : null;
+  const arrive = next?.step?.kind === 'arrive';
+  const plate = null;
+  const feed = {
+    route: hasRoute,
+    distance: Math.round(road?.stepMetres ?? next?.distance ?? 0),
+    towards: plate && /^\\d+$/.test(plate) ? \`\${plate} 号公路\` : plate,
+    left: (telemetry.navigationDistance ?? 0) > 0 ? Math.round(telemetry.navigationDistance) : null,
+    minutes: (telemetry.navigationTime ?? 0) > 0 ? Math.round(telemetry.navigationTime / 60) : null,
+  };
+  return { arrive: arriveAt, feed };
+}
+return { hudTrip, hudTurn, realTrip: caRealTrip, feedTrip: wpClusterFeed };
+}
+`;
+
+// 锚点取自百步 2.1.7 的 baibu-cluster.js 行程/转向显示。
+const CLUSTER_FIXTURE = `const measure = metres => {
+  if (!(metres > 0)) return ['', ''];
+  if (metres >= 1000) return [(metres / 1000).toFixed(metres >= 10000 ? 0 : 1), '公里'];
+  return [String(Math.max(10, Math.round(metres / 10) * 10)), '米'];
+};
+export function tripText(feed) {
+  if (!feed?.route) return '';
+  const parts = [];
+  if (feed.arrive) parts.push(\`\${feed.arrive} 到达\`);
+  const minutes = feed.minutes;
+  if (minutes > 0) parts.push(minutes >= 60 ? \`\${Math.floor(minutes / 60)} 小时\${minutes % 60 ? \` \${minutes % 60} 分\` : ''}\` : \`\${minutes} 分钟\`);
+  if (feed.left > 0) parts.push(measure(feed.left).join(' '));
+  return parts.join('  ');
+}
+// Arrival in two lines: [the time it arrives, how long and how far].
+export function tripParts(feed) {
+  if (!feed?.route) return ['', ''];
+  const minutes = feed.minutes, rest = [];
+  if (minutes > 0) rest.push(minutes >= 60 ? \`\${Math.floor(minutes / 60)} 小时\${minutes % 60 ? \` \${minutes % 60} 分\` : ''}\` : \`\${minutes} 分钟\`);
+  if (feed.left > 0) rest.push(measure(feed.left).join(' '));
+  return [feed.arrive ? \`\${feed.arrive} 到达\` : '', rest.join(' · ')];
+}
+export function turnCard(guide, feed) {
+      const [value, unit] = guide.turn === 'arrive' && guide.distance < 15 ? ['', ''] : measure(guide.distance);
+  return value ? \`\${value} \${unit}\` : '即将';
 }
 `;
 
 const hudDir = await mkdtemp(path.join(tmpdir(), 'ca-hud-'));
 try {
   const hudTarget = path.join(hudDir, 'entry.js');
+  const clusterTarget = path.join(hudDir, 'baibu-cluster.js');
   await writeFile(path.join(hudDir, 'plugin.json'), JSON.stringify({ id: 'baibu', version: '2.1.7' }), 'utf8');
   await writeFile(hudTarget, HUD_FIXTURE, 'utf8');
+  await writeFile(clusterTarget, CLUSTER_FIXTURE, 'utf8');
 
   const first = await run(process.execPath, [script, '--target', hudTarget]);
   assert.match(first.stdout, /将修改/, '第一次应报告将要修改');
   const patched = await readFile(hudTarget, 'utf8');
-  assert.ok(patched.includes('ca-real-dist v1'), 'HUD 补丁标记应写入');
+  assert.ok(patched.includes('ca-real-dist v3'), 'HUD 补丁标记应写入');
   assert.match(patched, /const caTrip = caRealTrip\(state, telemetry\)/, 'trip 选择器应改用真实距离');
   assert.match(patched, /formatTripDistance\(caTrip\.metres/, '距离格式化应接收真实米数');
+  assert.match(patched, /realLeft: caFeedTrip/, '仪表数据应附带真实剩余距离');
+  assert.match(patched, /realMinutes: caFeedTrip/, '仪表数据应附带真实剩余时间');
+  assert.match(patched, /realDistance: caTurn/, '仪表数据应附带真实转向距离');
+  assert.match(patched, /const caGuideDistance = api\.state\.live/, 'HUD 转向距离应改用真实米数');
   await access(`${hudTarget}.ca-orig`);
   await access(path.join(hudDir, 'hud-real-patch.json'));
+  const patchedCluster = await readFile(clusterTarget, 'utf8');
+  assert.ok(patchedCluster.includes('ca-real-dist-cluster v2'), '液晶仪表补丁标记应写入');
+  assert.match(patchedCluster, /const caTurnMetres = Number\(feed\?\.realDistance\)/, '仪表转向卡片应优先用真实距离');
+  await access(`${clusterTarget}.ca-orig`);
+  await access(path.join(hudDir, 'cluster-real-patch.json'));
 
   const second = await run(process.execPath, [script, '--target', hudTarget]);
   assert.match(second.stdout, /已打过/, '第二次应跳过');
-  assert.equal(hash(await readFile(hudTarget, 'utf8')), hash(patched), '重复运行不能改动文件');
+  assert.equal(hash(await readFile(hudTarget, 'utf8')), hash(patched), '重复运行不能改动 entry.js');
+  assert.equal(hash(await readFile(clusterTarget, 'utf8')), hash(patchedCluster), '重复运行不能改动 baibu-cluster.js');
 
   // 行为校验：沿 2 km 折线前进 200 m，剩余真实距离 1800 m；游戏 38 km / 30 分钟按比例缩到约 1.42 分钟。
   const mod = await import(`${pathToFileURL(hudTarget).href}?t=${Date.now()}`);
+  const state = { route: { id: 'r1', distances: [38000, 0], nodes: [{ position: [0, 0] }, { position: [0, 2000] }] }, clockShift: 0 };
+  const telemetry = { navigationDistance: 38000, navigationTime: 1800, x: 0, z: 200 };
   const makeApi = (current) => ({
     map: { current: () => current },
+    state: { live: (select) => select({ route: state.route, telemetry }) },
+    navigation: { useGuidance: () => ({ step: { kind: 'turn', maneuver: { node: 1, turn: 'right' } }, distance: '38 公里' }) },
     ui: {
       format: {
         formatGameTime: (t) => `T${t}`,
@@ -220,8 +298,6 @@ try {
       },
     },
   });
-  const state = { route: { id: 'r1', distances: [38000, 0] }, clockShift: 0 };
-  const telemetry = { navigationDistance: 38000, navigationTime: 1800, x: 0, z: 200 };
   const shown = { route: state.route, spans: [[[0, 0], [0, 2000]]] };
   const appA = await mod.default(makeApi({ routeShown: shown, data: { scale: 19 } }));
   const tripA = appA.hudTrip(state, telemetry, {}, { decimal: '.', arrival: '到达' });
@@ -229,15 +305,61 @@ try {
   assert.equal(tripA[2], '1800 km', 'HUD 距离应显示真实剩余米数');
   assert.equal(tripA[0], 'T101', '到达时间也按真实时间计算');
   assert.ok(Math.abs(appA.realTrip(state, telemetry).metres - 1800) < 1, '折线定位应得到 1800 m');
+  const turnA = appA.hudTurn(makeApi({ routeShown: shown, data: { scale: 19 } }));
+  assert.deepEqual([turnA.value, turnA.unit], ['1.8', '公里'], 'HUD 转向距离应从游戏 38 公里换算为真实 1.8 公里');
+  const feedA = appA.feedTrip({
+    state,
+    telemetry,
+    next: { step: { kind: 'turn', maneuver: { node: 1, turn: 'right' } }, distance: 38000 },
+    road: { stepMetres: 38000 },
+  });
+  assert.equal(feedA.feed.left, 38000, '原有 left 字段保持游戏米数（车道视图 gpsScale 还要用）');
+  assert.equal(feedA.feed.realLeft, 1800, '仪表数据附带真实剩余米数');
+  assert.equal(feedA.feed.realMinutes, 1, '仪表数据附带真实剩余分钟');
+  assert.equal(feedA.feed.realArrive, 'T101', '仪表到站时间按真实分钟计算');
+  assert.equal(feedA.feed.distance, 38000, '原有 distance 字段保持游戏米数（语音预测还用）');
+  assert.equal(feedA.feed.realDistance, 1800, '仪表数据附带真实转向距离');
 
   // 拿不到 routeShown 时按地图 scale 回退：38000 / 19 = 2000 m。
   const appB = await mod.default(makeApi({ routeShown: null, data: { scale: 19 } }));
   const realB = appB.realTrip(state, telemetry);
   assert.ok(Math.abs(realB.metres - 2000) < 0.01, '无折线时按 map scale 回退');
   assert.ok(Math.abs(realB.minutes - (30 * 2000) / 38000) < 0.01, '时间同比例换算');
+  const turnB = appB.hudTurn(makeApi({ routeShown: null, data: { scale: 19 } }));
+  assert.deepEqual([turnB.value, turnB.unit], ['2.0', '公里'], '无折线时转向距离按剩余路程比例回退');
+
+  // 液晶仪表页：有真实字段时优先显示真实距离/时间/到达时间/转向距离；没有时退回旧字段。
+  const clusterMod = await import(`${pathToFileURL(clusterTarget).href}?t=${Date.now()}`);
+  const realFeed = { route: true, arrive: '05:31', minutes: 578, left: 706851, realLeft: 37202, realMinutes: 30, realArrive: '20:23' };
+  assert.deepEqual(clusterMod.tripParts(realFeed), ['20:23 到达', '30 分钟 · 37 公里'], '仪表两行显示应用真实字段');
+  assert.match(clusterMod.tripText(realFeed), /20:23 到达 {2}30 分钟 {2}37 公里/, '仪表单行文本应用真实字段');
+  assert.deepEqual(
+    clusterMod.tripParts({ route: true, arrive: '05:31', minutes: 578, left: 706851 }),
+    ['05:31 到达', '9 小时 38 分 · 707 公里'],
+    '没有真实字段时保持原有游戏数据',
+  );
+  assert.equal(clusterMod.turnCard({ turn: 'straight', distance: 15819 }, { realDistance: 1041 }), '1.0 公里', '仪表转向卡片应显示真实米数');
+  assert.equal(clusterMod.turnCard({ turn: 'straight', distance: 15819 }, {}), '16 公里', '没有真实转向距离时退回游戏数据');
+  assert.equal(clusterMod.turnCard({ turn: 'arrive', distance: 12 }, { realDistance: 12 }), '即将', '到目的地附近保持「即将」');
 
   await run(process.execPath, [script, '--target', hudTarget, '--restore']);
   assert.equal(hash(await readFile(hudTarget, 'utf8')), hash(HUD_FIXTURE), '还原到原始字节');
+  assert.equal(hash(await readFile(clusterTarget, 'utf8')), hash(CLUSTER_FIXTURE), '液晶仪表还原到原始字节');
+
+  // 旧版 v2/v1 标记：从 .ca-orig 还原后自动升级到 v3；液晶仪表 v1 升到 v2。
+  await writeFile(hudTarget, patched.split('ca-real-dist v3').join('ca-real-dist v2'), 'utf8');
+  await writeFile(clusterTarget, patchedCluster.split('ca-real-dist-cluster v2').join('ca-real-dist-cluster v1'), 'utf8');
+  const upgraded = await run(process.execPath, [script, '--target', hudTarget]);
+  assert.match(upgraded.stdout, /检测到旧补丁（ca-real-dist v2）/, '认出旧版 HUD 补丁');
+  assert.match(upgraded.stdout, /检测到旧补丁（ca-real-dist-cluster v1）/, '认出旧版液晶仪表补丁');
+  const v3 = await readFile(hudTarget, 'utf8');
+  assert.ok(v3.includes('ca-real-dist v3') && !v3.includes('ca-real-dist v2'), '旧 HUD 标记不能残留');
+  assert.equal((v3.match(/ca-real-dist v3 end/g) ?? []).length, 1, '升级不能重复插入计算块');
+  const clusterV2 = await readFile(clusterTarget, 'utf8');
+  assert.ok(clusterV2.includes('ca-real-dist-cluster v2') && !clusterV2.includes('ca-real-dist-cluster v1'), '旧仪表标记不能残留');
+  assert.equal((clusterV2.match(/ca-real-dist-cluster v2 end/g) ?? []).length, 1, '升级不能重复插入公式块');
+
+  await run(process.execPath, [script, '--target', hudTarget, '--restore']);
 
   // 锚点不唯一 → 拒绝写入，文件保持原样。
   await writeFile(hudTarget, `${HUD_FIXTURE}\n${HUD_FIXTURE}`, 'utf8');

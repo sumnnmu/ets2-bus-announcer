@@ -1,5 +1,15 @@
 # 更新日志
 
+## 1.7.2
+
+- 修复百步转向卡片（“↑ 16 公里”这类下一转向距离）仍显示游戏模拟公里的问题：真实公里数补丁新增按路线折线到转向节点的 `caHudAlongNode / caHudText`，导航 HUD 的转向距离、路口放大图距离文本与无障碍标签改用真实米数；`wpClusterFeed` 额外写入 `realDistance`，液晶仪表 `baibu-cluster.js` 的转向卡片优先显示真实距离（到目的地附近保留「即将」），拿不到折线时按剩余路程比例回退。
+- 补丁标记升级：HUD `ca-real-dist v2 → v3`、液晶仪表 `ca-real-dist-cluster v1 → v2`；旧补丁从 `.ca-orig` 还原后自动升级，原有游戏米数 `distance / left / minutes` 字段保留给语音预测与车道视图 `gpsScale` 使用。
+
+## 1.7.1
+
+- 修复百步真实公里数在液晶仪表上又变回模拟公里的问题：此前补丁只改了导航 HUD（`entry.js` 的 `WpLaneHud`），而仪表卡片（`baibu-cluster.js`）读取的 `baibu-cluster` 数据里 `left / minutes / arrive` 仍是游戏放大的值（实机 `left=706851`、`minutes=578`）。现在 `wpClusterFeed` 额外写入 `realLeft / realMinutes / realArrive`，仪表页的 `tripText / tripParts` 优先显示真实公里数；原有字段保留给车道视图的 `gpsScale` 使用。
+- 补丁标记升级：HUD `ca-real-dist v1 → v2`（已打 v1 的机器重跑补丁会自动从备份还原后升级），新增液晶仪表补丁 `ca-real-dist-cluster v1`；安装器的百步补丁就绪检查同时覆盖 `entry.js` 与 `baibu-cluster.js`。
+
 ## 1.7.0
 
 - 修复开启「新单欢迎语」后欢迎语被首站 `next` 打断或替换的问题：欢迎语第一句「本车开往 X」与首站「下一站 X」是同一信息，首站 `next` 不再触发（也不会在百步正在说时替换掉排队中的欢迎语），欢迎语完整播完；到站预告、即将到站等更急的播报仍可正常让位。

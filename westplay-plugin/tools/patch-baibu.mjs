@@ -2,7 +2,7 @@
 /**
  * 百步地图协作补丁 CLI（开发/测试入口）：
  *   - 语音协作（westplay-lane-voice.js）
- *   - 真实公里数 HUD（entry.js）
+ *   - 真实公里数 HUD（entry.js）与液晶仪表行程（baibu-cluster.js）
  * 实际逻辑在 patch-lib.mjs：安装器 exe 与脚本共用同一份实现。
  *
  * 用法：

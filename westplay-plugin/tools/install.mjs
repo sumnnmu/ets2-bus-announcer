@@ -382,7 +382,7 @@ function makeGuiSteps() {
 }
 
 /**
- * 百步地图补丁状态：语音协作与真实公里数 HUD 两个文件都要带标记才算就绪。
+ * 百步地图补丁状态：语音协作、真实公里数 HUD 与液晶仪表行程三个文件都要带标记才算就绪。
  * @param {string} pluginsRoot
  */
 async function baibuPatchState(pluginsRoot) {
@@ -390,6 +390,7 @@ async function baibuPatchState(pluginsRoot) {
   if (!(await exists(voiceFile))) return { installed: false, ready: false };
   let voiceMarked = false;
   let hudMarked = true;
+  let clusterMarked = true;
   try {
     voiceMarked = (await readFile(voiceFile, 'utf8')).includes(PATCH_MARKS.voice);
   } catch {
@@ -403,7 +404,15 @@ async function baibuPatchState(pluginsRoot) {
       hudMarked = false;
     }
   }
-  return { installed: true, ready: voiceMarked && hudMarked };
+  const clusterFile = path.join(pluginsRoot, 'baibu', 'baibu-cluster.js');
+  if (await exists(clusterFile)) {
+    try {
+      clusterMarked = (await readFile(clusterFile, 'utf8')).includes(PATCH_MARKS.cluster);
+    } catch {
+      clusterMarked = false;
+    }
+  }
+  return { installed: true, ready: voiceMarked && hudMarked && clusterMarked };
 }
 
 /** 读取插件版本号：SEA 直接从内嵌资产读，不依赖临时解包。 */
