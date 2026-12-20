@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 const run = promisify(execFile);
@@ -168,4 +168,89 @@ try {
   console.log('patch.test.mjs 全部通过');
 } finally {
   await rm(dir, { recursive: true, force: true });
+}
+
+// ---- 真实公里数 HUD 补丁：百步 entry.js ----
+// 锚点取自百步 2.1.7 的 WpLaneHud 的 trip 选择器。
+const HUD_FIXTURE = `export default async function activate(api) {
+const wpPaused = state => (state.telemetry?.paused ?? false) && !state.menuGone || !state.gameShown;
+
+function wpSameRoute(shown, route) { return !!shown && (shown.route === route || shown.id === route?.id); }
+
+function hudTrip(state, telemetry, clock, text) {
+    const minutes = telemetry.navigationTime / 60;
+    const total = Math.max(state.route?.distances?.[0] ?? 0, telemetry.navigationDistance);
+    return [api.ui.format.formatGameTime(Math.round(api.ui.format.cabClock(telemetry, state.clockShift) + minutes), clock),
+      api.ui.format.formatTripTime(minutes, text).replace(/\\s+/g, ''), api.ui.format.formatTripDistance(telemetry.navigationDistance, text.decimal, state.mph),
+      Math.round((1 - telemetry.navigationDistance / total) * 200) / 200];
+}
+return { hudTrip, realTrip: caRealTrip };
+}
+`;
+
+const hudDir = await mkdtemp(path.join(tmpdir(), 'ca-hud-'));
+try {
+  const hudTarget = path.join(hudDir, 'entry.js');
+  await writeFile(path.join(hudDir, 'plugin.json'), JSON.stringify({ id: 'baibu', version: '2.1.7' }), 'utf8');
+  await writeFile(hudTarget, HUD_FIXTURE, 'utf8');
+
+  const first = await run(process.execPath, [script, '--target', hudTarget]);
+  assert.match(first.stdout, /将修改/, '第一次应报告将要修改');
+  const patched = await readFile(hudTarget, 'utf8');
+  assert.ok(patched.includes('ca-real-dist v1'), 'HUD 补丁标记应写入');
+  assert.match(patched, /const caTrip = caRealTrip\(state, telemetry\)/, 'trip 选择器应改用真实距离');
+  assert.match(patched, /formatTripDistance\(caTrip\.metres/, '距离格式化应接收真实米数');
+  await access(`${hudTarget}.ca-orig`);
+  await access(path.join(hudDir, 'hud-real-patch.json'));
+
+  const second = await run(process.execPath, [script, '--target', hudTarget]);
+  assert.match(second.stdout, /已打过/, '第二次应跳过');
+  assert.equal(hash(await readFile(hudTarget, 'utf8')), hash(patched), '重复运行不能改动文件');
+
+  // 行为校验：沿 2 km 折线前进 200 m，剩余真实距离 1800 m；游戏 38 km / 30 分钟按比例缩到约 1.42 分钟。
+  const mod = await import(`${pathToFileURL(hudTarget).href}?t=${Date.now()}`);
+  const makeApi = (current) => ({
+    map: { current: () => current },
+    ui: {
+      format: {
+        formatGameTime: (t) => `T${t}`,
+        cabClock: () => 100,
+        formatTripTime: (m) => `${Math.round(m)} 分钟`,
+        formatTripDistance: (m) => `${Math.round(m)} km`,
+      },
+    },
+  });
+  const state = { route: { id: 'r1', distances: [38000, 0] }, clockShift: 0 };
+  const telemetry = { navigationDistance: 38000, navigationTime: 1800, x: 0, z: 200 };
+  const shown = { route: state.route, spans: [[[0, 0], [0, 2000]]] };
+  const appA = await mod.default(makeApi({ routeShown: shown, data: { scale: 19 } }));
+  const tripA = appA.hudTrip(state, telemetry, {}, { decimal: '.', arrival: '到达' });
+  assert.equal(tripA[1], '1分钟', '剩余时间按真实/游戏距离比例换算');
+  assert.equal(tripA[2], '1800 km', 'HUD 距离应显示真实剩余米数');
+  assert.equal(tripA[0], 'T101', '到达时间也按真实时间计算');
+  assert.ok(Math.abs(appA.realTrip(state, telemetry).metres - 1800) < 1, '折线定位应得到 1800 m');
+
+  // 拿不到 routeShown 时按地图 scale 回退：38000 / 19 = 2000 m。
+  const appB = await mod.default(makeApi({ routeShown: null, data: { scale: 19 } }));
+  const realB = appB.realTrip(state, telemetry);
+  assert.ok(Math.abs(realB.metres - 2000) < 0.01, '无折线时按 map scale 回退');
+  assert.ok(Math.abs(realB.minutes - (30 * 2000) / 38000) < 0.01, '时间同比例换算');
+
+  await run(process.execPath, [script, '--target', hudTarget, '--restore']);
+  assert.equal(hash(await readFile(hudTarget, 'utf8')), hash(HUD_FIXTURE), '还原到原始字节');
+
+  // 锚点不唯一 → 拒绝写入，文件保持原样。
+  await writeFile(hudTarget, `${HUD_FIXTURE}\n${HUD_FIXTURE}`, 'utf8');
+  let failed = null;
+  try {
+    await run(process.execPath, [script, '--target', hudTarget]);
+  } catch (error) {
+    failed = error;
+  }
+  assert.ok(failed && failed.code === 3, 'HUD 锚点重名时必须以退出码 3 失败');
+  assert.equal(hash(await readFile(hudTarget, 'utf8')), hash(`${HUD_FIXTURE}\n${HUD_FIXTURE}`), '失败时不得写入');
+
+  console.log('patch.test.mjs HUD 部分全部通过');
+} finally {
+  await rm(hudDir, { recursive: true, force: true });
 }

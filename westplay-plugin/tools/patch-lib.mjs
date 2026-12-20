@@ -1,12 +1,10 @@
 // @ts-check
 /**
- * 百步地图「语音协作」补丁（协议 v1）。
- *
- * 为什么需要它：报站与导航打架的根因是两边都不知道对方在说话。宿主 api.audio.duck
- * 压不到百步自建的 WebAudio 图，所以只能握手。百步的 createVoicePlayer 里本来就有
- * `player.busy = playing || queue.length`——这是"张嘴/闭嘴"的事实，只是模块私有。
- * 本脚本把那个事实写到 localStorage，并加一段"报站说话时礼貌推后 600 ms（累计 ≤2 s）"，
- * 让两边真正互斥。
+ * 百步地图协作补丁：
+ *   1. 语音协作（westplay-lane-voice.js）：把「百步正在说话」写到 localStorage，
+ *      并加一段"报站说话时礼貌推后 600 ms（累计 ≤2 s）"，让两边真正互斥。
+ *   2. 真实公里数 HUD（entry.js）：导航 HUD 的剩余距离 / 剩余时间不再用游戏放大的
+ *      模拟公里，而是按宿主地图 routeShown 折线换算成真实米数（与「客运报站」同口径）。
  *
  * 三条约束：
  *   - 幂等：文件里已有标记就跳过，重复运行不会叠加。
@@ -17,9 +15,9 @@
  *   node patch-baibu.mjs --dry          只看会不会命中，不写文件
  *   node patch-baibu.mjs                打补丁
  *   node patch-baibu.mjs --restore      还原
- *   node patch-baibu.mjs --target <file> 指定文件（测试用）
+ *   node patch-baibu.mjs --target <file> 指定文件（测试用；同目录下的协作目标会一起处理）
  *
- * 标记：ca-voice-lock v4（v1–v3 旧补丁会被识别并从 .ca-orig 还原后升级）。
+ * 标记：语音 ca-voice-lock v4、HUD ca-real-dist v1（旧语音补丁会被识别并从 .ca-orig 还原后升级）。
  */
 
 import { readFile, writeFile, copyFile, mkdir, access, unlink } from 'node:fs/promises';
@@ -27,11 +25,17 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
 
-const DEFAULT_TARGET = 'D:/rj/WestPlay/ui/plugins/baibu/westplay-lane-voice.js';
+const DEFAULT_DIR = 'D:/rj/WestPlay/ui/plugins/baibu';
+const DEFAULT_TARGET = `${DEFAULT_DIR}/westplay-lane-voice.js`;
 const MARK = 'ca-voice-lock v4';
 /** 旧版标记：检测到就用 .ca-orig 还原后重打，避免重复插入。 */
 const OLD_MARKS = ['ca-voice-lock v1', 'ca-voice-lock v2', 'ca-voice-lock v3'];
 const VOICE_FILE = 'westplay-lane-voice.js';
+const HUD_FILE = 'entry.js';
+const HUD_MARK = 'ca-real-dist v1';
+
+/** 安装器/界面用来判断百步补丁是否已完整打上（语音 + 真实公里数 HUD）。 */
+export const PATCH_MARKS = Object.freeze({ voice: MARK, hud: HUD_MARK });
 
 /** @param {string} text */
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -147,6 +151,156 @@ const PATCHES = [
   },
 ];
 
+/**
+ * HUD 真实距离补丁块：插在 activate(api) 顶部。只新增函数与缓存，不改百步其他逻辑。
+ * 计算方式与客运报站 realdistance.js 一致：优先沿地图 routeShown 折线定位车辆求剩余真实米数，
+ * 拿不到折线时退回行驶实测比例 → 地图 data.scale → 默认 19；时间按真实/游戏距离比例换算。
+ */
+const HUD_BLOCK = `  /* ${HUD_MARK} — 百步 HUD 剩余距离/时间改用真实公里数（与「客运报站」同口径）。 */
+  const CA_HUD_CELL = 120, CA_HUD_MOVE = 40, CA_HUD_DEFAULT_SCALE = 19;
+  let caHudFor = null, caHudTrack = null, caHudScale = 0, caHudScaleFrom = null, caHudScaleRoute = '';
+  function caHudBuild(spans) {
+    const points = [], along = [];
+    for (const span of spans ?? []) {
+      for (const p of span ?? []) {
+        if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+        const last = points.length ? points[points.length - 1] : null;
+        const step = last ? Math.hypot(p[0] - last[0], p[1] - last[1]) : 0;
+        if (last && step < 0.05) continue;
+        along.push(last ? along[along.length - 1] + step : 0);
+        points.push([p[0], p[1]]);
+      }
+    }
+    const grid = new Map();
+    const add = (key, i) => { const list = grid.get(key); if (list) list.push(i); else grid.set(key, [i]); };
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (CA_HUD_CELL / 2)) || 1;
+      let lastKey = '';
+      for (let s = 0; s <= steps; s++) {
+        const key = Math.floor((a[0] + (b[0] - a[0]) * s / steps) / CA_HUD_CELL) + '_' + Math.floor((a[1] + (b[1] - a[1]) * s / steps) / CA_HUD_CELL);
+        if (key === lastKey) continue;
+        lastKey = key;
+        add(key, i);
+      }
+    }
+    return { points, along, grid, length: along.length ? along[along.length - 1] : 0 };
+  }
+  function caHudLocate(track, x, z) {
+    let best = null;
+    const cx = Math.floor(x / CA_HUD_CELL), cz = Math.floor(z / CA_HUD_CELL);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      const list = track.grid.get((cx + a) + '_' + (cz + b));
+      if (!list) continue;
+      for (const i of list) {
+        const p0 = track.points[i - 1], p1 = track.points[i];
+        const len = track.along[i] - track.along[i - 1];
+        if (!(len > 0)) continue;
+        const ux = (p1[0] - p0[0]) / len, uz = (p1[1] - p0[1]) / len;
+        const t = Math.max(0, Math.min(len, (x - p0[0]) * ux + (z - p0[1]) * uz));
+        const d = Math.hypot(x - (p0[0] + ux * t), z - (p0[1] + uz * t));
+        if (d <= 60 && (!best || d < best.d)) best = { d, at: track.along[i - 1] + t };
+      }
+    }
+    return best ? best.at : null;
+  }
+  function caRealTrip(state, telemetry) {
+    const game = Math.max(0, Number(telemetry.navigationDistance) || 0);
+    const gameMinutes = Math.max(0, Number(telemetry.navigationTime) || 0) / 60;
+    const route = state.route;
+    const shown = api.map.current()?.routeShown;
+    if (route && shown && Array.isArray(shown.spans) && shown.spans.length && wpSameRoute(shown, route)) {
+      if (caHudFor !== shown) {
+        caHudFor = shown;
+        caHudTrack = caHudBuild(shown.spans);
+      }
+      const tx = telemetry.x, tz = telemetry.z;
+      if (caHudTrack && caHudTrack.length > 0 && Number.isFinite(tx) && Number.isFinite(tz)) {
+        const at = caHudLocate(caHudTrack, tx, tz);
+        if (at !== null) {
+          const left = Math.max(0, caHudTrack.length - at);
+          if (left <= game * 1.05) {
+            return { metres: left, minutes: gameMinutes * Math.min(1, left / Math.max(1, game)) };
+          }
+        }
+      }
+    }
+    // 拿不到路线折线：退回行驶实测比例 → 地图 scale → 默认 19（与报站插件一致）。
+    const routeKey = route ? String(route.id ?? 'route') : '';
+    if (routeKey !== caHudScaleRoute) { caHudScaleRoute = routeKey; caHudScaleFrom = null; }
+    const nav = Number(telemetry.navigationDistance);
+    const tx0 = Number(telemetry.x), tz0 = Number(telemetry.z);
+    if (route && nav > 0 && telemetry.paused !== true && Number.isFinite(tx0) && Number.isFinite(tz0)) {
+      if (!caHudScaleFrom) caHudScaleFrom = { x: tx0, z: tz0, nav };
+      else {
+        const moved = Math.hypot(tx0 - caHudScaleFrom.x, tz0 - caHudScaleFrom.z);
+        if (moved >= CA_HUD_MOVE) {
+          const ratio = (caHudScaleFrom.nav - nav) / moved;
+          if (ratio > 0.8 && ratio < 40) caHudScale = caHudScale ? caHudScale * 0.7 + ratio * 0.3 : ratio;
+          caHudScaleFrom = { x: tx0, z: tz0, nav };
+        }
+      }
+    } else if (!(nav > 0)) caHudScaleFrom = null;
+    let scale = 0;
+    if (caHudScale > 1.5 && caHudScale < 40) scale = caHudScale;
+    else {
+      const mapScale = Number(api.map.current()?.data?.scale);
+      if (Number.isFinite(mapScale) && mapScale > 1.5) scale = mapScale;
+      else if (api.map) scale = CA_HUD_DEFAULT_SCALE;
+    }
+    if (!(scale > 0)) return { metres: game, minutes: gameMinutes };
+    const metres = game / scale;
+    return { metres, minutes: gameMinutes * Math.min(1, metres / Math.max(1, game)) };
+  }
+  /* ${HUD_MARK} end */
+`;
+
+/** @type {Patch[]} */
+const HUD_PATCHES = [
+  {
+    name: '插入真实距离计算块',
+    find: `const wpPaused = state => (state.telemetry?.paused ?? false) && !state.menuGone || !state.gameShown;\n`,
+    replace: `const wpPaused = state => (state.telemetry?.paused ?? false) && !state.menuGone || !state.gameShown;\n${HUD_BLOCK}`,
+  },
+  {
+    name: 'HUD 剩余距离/时间改用真实公里数',
+    find:
+      `    const minutes = telemetry.navigationTime / 60;\n` +
+      `    const total = Math.max(state.route?.distances?.[0] ?? 0, telemetry.navigationDistance);\n` +
+      `    return [api.ui.format.formatGameTime(Math.round(api.ui.format.cabClock(telemetry, state.clockShift) + minutes), clock),\n` +
+      `      api.ui.format.formatTripTime(minutes, text).replace(/\\s+/g, ''), api.ui.format.formatTripDistance(telemetry.navigationDistance, text.decimal, state.mph),\n`,
+    replace:
+      `    const caTrip = caRealTrip(state, telemetry);\n` +
+      `    const minutes = caTrip.minutes;\n` +
+      `    const total = Math.max(state.route?.distances?.[0] ?? 0, telemetry.navigationDistance);\n` +
+      `    return [api.ui.format.formatGameTime(Math.round(api.ui.format.cabClock(telemetry, state.clockShift) + minutes), clock),\n` +
+      `      api.ui.format.formatTripTime(minutes, text).replace(/\\s+/g, ''), api.ui.format.formatTripDistance(caTrip.metres, text.decimal, state.mph),\n`,
+  },
+];
+
+/**
+ * 每个目标文件一份补丁规格（语音协作 + 真实公里数 HUD）。
+ * stampName 是各自的指纹文件；备份统一用 <file>.ca-orig。
+ */
+const SPECS = [
+  {
+    id: 'voice',
+    file: VOICE_FILE,
+    mark: MARK,
+    oldMarks: OLD_MARKS,
+    stampName: 'voice-bus-patch.json',
+    patches: PATCHES,
+  },
+  {
+    id: 'hud',
+    file: HUD_FILE,
+    mark: HUD_MARK,
+    oldMarks: [],
+    stampName: 'hud-real-patch.json',
+    patches: HUD_PATCHES,
+  },
+];
+
 /** @param {string} file */
 async function exists(file) {
   try {
@@ -167,8 +321,37 @@ async function readBaibuVersion(dir) {
   }
 }
 
+/** @param {string} stampDir @param {string} name */
+function stampPathIn(stampDir, name) {
+  return path.join(stampDir, name);
+}
+
+/**
+ * 计算一个文件的补丁计划（不写文件）。
+ * @param {Patch[]} patches
+ * @param {string} original
+ * @param {string} eol
+ * @returns {{ok: boolean, patched?: string, report?: string[], fail?: {name: string, count: number, find: string}}}
+ */
+function planReplacements(patches, original, eol) {
+  /** @param {string} text */
+  const fit = (text) => (eol === '\n' ? text : text.split('\n').join(eol));
+  let patched = original;
+  const report = [];
+  for (const patch of patches) {
+    const found = hits(patched, fit(patch.find));
+    if (found.length !== 1) {
+      return { ok: false, fail: { name: patch.name, count: found.length, find: patch.find } };
+    }
+    patched = patched.replace(fit(patch.find), fit(patch.replace));
+    report.push(`  ✓ ${patch.name}`);
+  }
+  return { ok: true, patched, report };
+}
+
 /**
  * 运行补丁逻辑（安装器 exe 与 patch-baibu.mjs 共用）。
+ * 同一目录下存在 westplay-lane-voice.js / entry.js 时会同时处理对应补丁。
  * 不调用 process.exit：返回退出码（0 成功 / 2 目标或备份缺失 / 3 锚点不唯一 / 4 指纹不一致）。
  * @param {string[]} argv
  * @param {{baseDir?: string, restoreHint?: string}} [options]
@@ -179,16 +362,36 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
   const dry = argv.includes('--dry');
   const restore = argv.includes('--restore');
   const targetArg = argv.indexOf('--target');
-  /** 插件被复制到 <WestPlay>/ui/plugins/coachannouncer 后，百步就是同级目录。 */
-  const siblingTarget = path.resolve(baseDir, '../../baibu', 'westplay-lane-voice.js');
-  const fallback = (await exists(siblingTarget)) ? siblingTarget : DEFAULT_TARGET;
-  const target = targetArg >= 0 ? path.resolve(argv[targetArg + 1]) : fallback;
-  const dir = path.dirname(target);
-  const backup = `${target}.ca-orig`;
-  const stamp = path.join((await exists(path.join(dir, '.install'))) ? path.join(dir, '.install') : dir, 'voice-bus-patch.json');
+  /** @type {string} */
+  let dir;
+  if (targetArg >= 0) {
+    dir = path.dirname(path.resolve(argv[targetArg + 1]));
+  } else {
+    /** 插件被复制到 <WestPlay>/ui/plugins/coachannouncer 后，百步就是同级目录。 */
+    const siblingDir = path.resolve(baseDir, '../../baibu');
+    dir = (await exists(path.join(siblingDir, VOICE_FILE))) ? siblingDir : path.dirname(DEFAULT_TARGET);
+  }
+  const version = await readBaibuVersion(dir);
+  const stampDir = (await exists(path.join(dir, '.install'))) ? path.join(dir, '.install') : dir;
 
-  if (!(await exists(target))) {
-    console.error(`找不到目标文件：${target}`);
+  /**
+   * @typedef {{
+   *   spec: (typeof SPECS)[number],
+   *   file: string,
+   *   backup: string,
+   *   stamp: string,
+   * }} Entry
+   */
+  /** @type {Entry[]} */
+  const entries = [];
+  for (const spec of SPECS) {
+    const file = path.join(dir, spec.file);
+    if (await exists(file)) {
+      entries.push({ spec, file, backup: `${file}.ca-orig`, stamp: stampPathIn(stampDir, spec.stampName) });
+    }
+  }
+  if (entries.length === 0) {
+    console.error(`找不到目标文件：${path.join(dir, VOICE_FILE)}`);
     if (targetArg < 0) {
       console.error('如果这台机器没有安装百步地图，就不需要打这个补丁；报站插件可以独立运行。');
       console.error('百步装在别处时用 --target 指定 westplay-lane-voice.js 的完整路径。');
@@ -196,142 +399,157 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
     return 2;
   }
 
-  const version = await readBaibuVersion(dir);
-
   if (restore) {
-    if (!(await exists(backup))) {
-      console.error(`没有备份可还原：${backup}`);
-      return 2;
+    let anyMarked = false;
+    for (const entry of entries) {
+      const marks = [entry.spec.mark, ...entry.spec.oldMarks];
+      const current = await readFile(entry.file, 'utf8');
+      const marked = marks.some((mark) => current.includes(mark));
+      if (!marked) continue;
+      anyMarked = true;
+      if (!(await exists(entry.backup))) {
+        console.error(`没有备份可还原：${entry.backup}`);
+        return 2;
+      }
+      // 备份必须与上次打补丁记录的"原文"一致；不一致说明它是百步升级前遗留的旧备份，
+      // 还原会把新版本百步换成旧版本文件——拒绝还原，避免静默降级。
+      let recorded = null;
+      try {
+        if (await exists(entry.stamp)) recorded = JSON.parse(await readFile(entry.stamp, 'utf8'));
+      } catch {
+        recorded = null;
+      }
+      if (recorded && typeof recorded.before === 'string') {
+        const backupText = await readFile(entry.backup, 'utf8');
+        if (sha256(backupText) !== recorded.before) {
+          console.error('备份与补丁指纹不一致（备份可能来自旧版本百步），拒绝还原以免降级。');
+          console.error(`  备份：${entry.backup}`);
+          console.error(`  指纹：${entry.stamp}`);
+          console.error('处置：用百步安装器重装该插件，或对当前原文重新打补丁。');
+          return 4;
+        }
+      }
+      if (dry) {
+        console.log(`[dry] 将从备份还原：${entry.file} ← ${entry.backup}`);
+        continue;
+      }
+      await copyFile(entry.backup, entry.file);
+      try {
+        await unlink(entry.stamp);
+      } catch {
+        /* 指纹文件本来就不存在 */
+      }
+      console.log(`已还原：${entry.file}`);
+      console.log(`来源：${entry.backup}`);
     }
-    const current = await readFile(target, 'utf8');
-    const marked = current.includes(MARK) || OLD_MARKS.some((mark) => current.includes(mark));
-    if (!marked) {
+    if (!anyMarked) {
       console.log(
-        `${dry ? '[dry] ' : ''}目标文件没有补丁标记（可能百步升级已覆盖补丁），无需还原：${target}`,
+        `${dry ? '[dry] ' : ''}目标文件没有补丁标记（可能百步升级已覆盖补丁），无需还原：${entries[0].file}`,
       );
       return 0;
     }
-    // 备份必须与上次打补丁记录的"原文"一致；不一致说明它是百步升级前遗留的旧备份，
-    // 还原会把新版本百步换成旧版本文件——拒绝还原，避免静默降级。
-    let recorded = null;
-    try {
-      if (await exists(stamp)) recorded = JSON.parse(await readFile(stamp, 'utf8'));
-    } catch {
-      recorded = null;
-    }
-    if (recorded && typeof recorded.before === 'string') {
-      const backupText = await readFile(backup, 'utf8');
-      if (sha256(backupText) !== recorded.before) {
-        console.error('备份与补丁指纹不一致（备份可能来自旧版本百步），拒绝还原以免降级。');
-        console.error(`  备份：${backup}`);
-        console.error(`  指纹：${stamp}`);
-        console.error('处置：用百步安装器重装该插件，或对当前原文重新打补丁。');
-        return 4;
-      }
-    }
-    if (dry) {
-      console.log(`[dry] 将从备份还原：${target} ← ${backup}`);
-      return 0;
-    }
-    await copyFile(backup, target);
-    try {
-      await unlink(stamp);
-    } catch {
-      /* 指纹文件本来就不存在 */
-    }
-    console.log(`已还原：${target}`);
-    console.log(`来源：${backup}`);
     return 0;
   }
 
-  const onDisk = await readFile(target, 'utf8');
-  const eol = onDisk.includes('\r\n') ? '\r\n' : '\n';
-  /** 让 needle 的换行与文件一致。 @param {string} text */
-  const fit = (text) => (eol === '\n' ? text : text.split('\n').join(eol));
+  /** @type {Array<{entry: Entry, original: string, patched: string, report: string[], oldMark: string | undefined}>} */
+  const plans = [];
+  /** @type {Entry[]} */
+  const skipped = [];
+  for (const entry of entries) {
+    const onDisk = await readFile(entry.file, 'utf8');
+    if (onDisk.includes(entry.spec.mark)) {
+      skipped.push(entry);
+      continue;
+    }
+    // 旧版补丁：锚点仍在，直接打会重复插入一段。用 .ca-orig 还原到官方原文后重打。
+    let original = onDisk;
+    const oldMark = entry.spec.oldMarks.find((mark) => onDisk.includes(mark));
+    if (oldMark) {
+      if (!(await exists(entry.backup))) {
+        console.error(`检测到旧补丁（${oldMark}），但没有备份可以还原：${entry.backup}`);
+        console.error('请用百步安装器重装该插件，或手工删除文件里的旧补丁段。');
+        return 4;
+      }
+      original = await readFile(entry.backup, 'utf8');
+      console.log(`检测到旧补丁（${oldMark}），先从备份还原再打新版`);
+    }
+    const eol = onDisk.includes('\r\n') ? '\r\n' : '\n';
+    const plan = planReplacements(entry.spec.patches, original, eol);
+    if (!plan.ok || plan.patched === undefined) {
+      const fail = plan.fail ?? { name: '未知', count: 0, find: '' };
+      console.error(`替换点「${fail.name}」命中 ${fail.count} 处（要求恰好 1 处）：${entry.file}`);
+      console.error('百步可能已经改过这几行，补丁没有写入任何内容。请人工核对：');
+      console.error(fail.find);
+      return 3;
+    }
+    plans.push({ entry, original, patched: plan.patched, report: plan.report ?? [], oldMark });
+  }
 
-  if (onDisk.includes(MARK)) {
-    console.log(`已打过（${MARK}），跳过。目标：${target}`);
+  if (plans.length === 0) {
+    for (const entry of skipped) {
+      console.log(`已打过（${entry.spec.mark}），跳过。目标：${entry.file}`);
+    }
     console.log(`百步版本：${version ?? '未知'}`);
     return 0;
   }
 
-  // 旧版补丁：锚点仍在，直接打会重复插入一段。用 .ca-orig 还原到官方原文后重打。
-  let original = onDisk;
-  const oldMark = OLD_MARKS.find((mark) => onDisk.includes(mark));
-  if (oldMark) {
-    if (!(await exists(backup))) {
-      console.error(`检测到旧补丁（${oldMark}），但没有备份可以还原：${backup}`);
-      console.error('请用百步安装器重装该插件，或手工删除文件里的旧补丁段。');
-      return 4;
-    }
-    original = await readFile(backup, 'utf8');
-    console.log(`检测到旧补丁（${oldMark}），先从备份还原再打新版`);
+  for (const plan of plans) {
+    console.log(`${dry ? '[dry] 将修改' : '将修改'}：${plan.entry.file}`);
+    console.log(`  百步版本：${version ?? '未知'}`);
+    console.log(plan.report.join('\n'));
+    console.log(`  SHA-256 ${sha256(plan.original).slice(0, 16)} → ${sha256(plan.patched).slice(0, 16)}`);
   }
-
-  let patched = original;
-  const report = [];
-  for (const patch of PATCHES) {
-    const found = hits(patched, fit(patch.find));
-    if (found.length !== 1) {
-      console.error(`替换点「${patch.name}」命中 ${found.length} 处（要求恰好 1 处）。`);
-      console.error('百步可能已经改过这几行，补丁没有写入任何内容。请人工核对：');
-      console.error(patch.find);
-      return 3;
-    }
-    patched = patched.replace(fit(patch.find), fit(patch.replace));
-    report.push(`  ✓ ${patch.name}`);
+  for (const entry of skipped) {
+    console.log(`已打过（${entry.spec.mark}），跳过。目标：${entry.file}`);
   }
-
-  console.log(`${dry ? '[dry] 将修改' : '将修改'}：${target}`);
   console.log(`百步版本：${version ?? '未知'}`);
-  console.log(report.join('\n'));
-  console.log(`  SHA-256 ${sha256(original).slice(0, 16)} → ${sha256(patched).slice(0, 16)}`);
 
   if (dry) {
     console.log('\n[dry] 未写入任何文件。');
     return 0;
   }
 
-  if (oldMark) {
-    // 旧补丁文件：original 刚从备份还原，备份本身就是这次要保留的原文。
-    console.log(`备份已存在，保留：${backup}`);
-  } else {
-    // 无补丁原文（首次打，或百步升级后打新版）：备份必须与当前原文同步，
-    // 否则百步升级后 --restore 会把旧版本文件写回去。
-    const previous = (await exists(backup)) ? await readFile(backup, 'utf8') : null;
-    if (previous === null) {
-      await copyFile(target, backup);
-      console.log(`原始文件已备份：${backup}`);
-    } else if (previous !== original) {
-      await copyFile(target, backup);
-      console.log(`备份已更新为当前原文：${backup}`);
+  for (const plan of plans) {
+    const { entry } = plan;
+    if (plan.oldMark) {
+      // 旧补丁文件：original 刚从备份还原，备份本身就是这次要保留的原文。
+      console.log(`备份已存在，保留：${entry.backup}`);
     } else {
-      console.log(`备份已存在且与原文一致，保留：${backup}`);
+      // 无补丁原文（首次打，或百步升级后打新版）：备份必须与当前原文同步，
+      // 否则百步升级后 --restore 会把旧版本文件写回去。
+      const previous = (await exists(entry.backup)) ? await readFile(entry.backup, 'utf8') : null;
+      if (previous === null) {
+        await copyFile(entry.file, entry.backup);
+        console.log(`原始文件已备份：${entry.backup}`);
+      } else if (previous !== plan.original) {
+        await copyFile(entry.file, entry.backup);
+        console.log(`备份已更新为当前原文：${entry.backup}`);
+      } else {
+        console.log(`备份已存在且与原文一致，保留：${entry.backup}`);
+      }
     }
+    await writeFile(entry.file, plan.patched, 'utf8');
+    await mkdir(path.dirname(entry.stamp), { recursive: true });
+    await writeFile(
+      entry.stamp,
+      `${JSON.stringify(
+        {
+          protocol: 1,
+          mark: entry.spec.mark,
+          baibuVersion: version,
+          file: path.basename(entry.file),
+          before: sha256(plan.original),
+          after: sha256(plan.patched),
+          at: new Date().toISOString(),
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
+    console.log(`指纹已记录：${entry.stamp}`);
   }
-
-  await writeFile(target, patched, 'utf8');
-  await mkdir(path.dirname(stamp), { recursive: true });
-  await writeFile(
-    stamp,
-    `${JSON.stringify(
-      {
-        protocol: 1,
-        mark: MARK,
-        baibuVersion: version,
-        file: path.basename(target),
-        before: sha256(original),
-        after: sha256(patched),
-        at: new Date().toISOString(),
-      },
-      null,
-      2,
-    )}\n`,
-    'utf8',
-  );
-  console.log(`指纹已记录：${stamp}`);
   console.log('\n完成。彻底退出 westplay.exe 再重新打开，补丁才会生效。');
   console.log(`回滚：${restoreHint}`);
   return 0;
 }
-

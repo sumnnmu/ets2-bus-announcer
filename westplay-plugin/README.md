@@ -1,12 +1,30 @@
-# 客运报站 · WestPlay 车机插件 1.6.10
+# 客运报站 · WestPlay 车机插件 1.6.15
 
-WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的握手补丁（见「语音协作」）。
+WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的协作补丁（语音握手 + 百步 HUD 真实公里数，见「语音协作」）。
 
 适配基准：**[WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision) 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。
 
 - 主屏有「客运报站」应用：看下一站、剩余距离、班次进度，调设置、试听
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
+- 打了协作补丁后，百步导航 HUD 的剩余距离 / 剩余时间也按真实公里数显示
+
+## 1.6.15 变化
+
+- 百步地图协作补丁新增「真实公里数 HUD」：导航 HUD 的剩余距离与剩余时间改用真实公里数（与「客运报站」同一口径），不再显示游戏放大的模拟公里（例如 862 公里 / 11 小时22分钟 → 约 45 公里 / 40 分钟）；补丁同时支持 `--restore` 还原，百步升级后重跑补丁即可。
+
+## 1.6.14 变化
+
+- 修复双击安装器 exe 时会同时出现一个控制台/终端窗口和安装界面的问题：外层进程改为无窗口方式拉起图形界面后立即退出，桌面上只保留安装窗口；带命令行参数的调用与 `patch` 子命令行为不变。
+
+## 1.6.13 变化
+
+- 安装器界面大改：改用插件车机界面的设计语言——全深灰单栏窗口、草绿状态点缀与白底主按钮，不再沿用参考图的「深色路线左栏 + 白色右栏」双栏结构。
+- 安装目标信息合并为一张卡片（WestPlay 目录与版本、欧洲卡车模拟 2 运行状态、百步地图状态，可点「更改」选择目录）；4 个安装步骤改为公交站点线路图 + 步骤列表，安装进度、完成与失败都在同一窗口内切换，失败可重试或返回。
+
+## 1.6.11 变化
+
+- 安装器 exe 双击改为图形化安装界面（随后在 1.6.13 整体重做为车机深色风格）；不带参数双击走图形界面，带参数时仍是原命令行流程，`patch` 子命令不变。
 
 ## 1.6.10 变化
 
@@ -83,8 +101,8 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.10.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.10.exe patch --restore` 等补丁子命令。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.6.15.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击弹出图形安装界面，确认输出目录后点「安装」即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.6.15.exe patch --restore` 等补丁子命令。
 安装后会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
@@ -255,27 +273,29 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.6.10.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.10.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.6.15.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.6.15.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.10.exe patch`、`CoachAnnouncer-Setup-v1.6.10.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.10.exe patch --restore`、
-`CoachAnnouncer-Setup-v1.6.10.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.6.15.exe patch`、`CoachAnnouncer-Setup-v1.6.15.exe patch --dry`、`CoachAnnouncer-Setup-v1.6.15.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.6.15.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
-百步升级覆盖补丁后重打时，备份会刷新为新版本原文；`--restore` 会把备份与指纹比对，
+真实公里数 HUD 补丁同样只新增（`ca-real-dist v1`，`entry.js` 顶部新增 `caRealTrip` 等函数，把 `WpLaneHud` 的
+`trip` 选择器改用真实米数与按比例换算的剩余时间），备份为 `entry.js.ca-orig`，指纹记在 `baibu/.install/hud-real-patch.json`。
+两个文件各自幂等、各自可回滚；`--restore` 会把每个文件与自己的指纹比对，
 不一致（旧版本备份）或目标文件没有补丁标记时拒绝/跳过还原，避免把百步降级，还原成功后会清掉指纹。
 打完要**彻底退出 `westplay.exe`** 再开。
 
 **百步升级会覆盖补丁**。后果是降级不是损坏：读不到信号 → 自动退回预测，报站照常响，
-只是又回到偶发重叠。重跑一次 `patch-baibu.cmd` 即可（脚本会提示版本不符）。
+只是又回到偶发重叠；HUD 退回游戏原始公里数。重跑一次 `patch-baibu.cmd` 即可（脚本会提示版本不符）。
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.6.10`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.6.15`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
