@@ -17,8 +17,8 @@
  *   node patch-baibu.mjs --restore      还原
  *   node patch-baibu.mjs --target <file> 指定文件（测试用；同目录下的协作目标会一起处理）
  *
- * 标记：语音 ca-voice-lock v4、HUD ca-real-dist v4（旧 v3/v2/v1 会先从 .ca-orig 还原后升级）、
- *       百步液晶仪表 ca-real-dist-cluster v3（旧 v2/v1 同样还原后升级）、
+ * 标记：语音 ca-voice-lock v5、HUD ca-real-dist v5（旧 v4/v3/v2/v1 会先从 .ca-orig 还原后升级）、
+ *       百步液晶仪表 ca-real-dist-cluster v4（旧 v3/v2/v1 同样还原后升级）、
  *       车道视图 ca-real-dist-lanes v1（变道提示附带真实米数）。
  */
 
@@ -29,18 +29,18 @@ import process from 'node:process';
 
 const DEFAULT_DIR = 'D:/rj/WestPlay/ui/plugins/baibu';
 const DEFAULT_TARGET = `${DEFAULT_DIR}/westplay-lane-voice.js`;
-const MARK = 'ca-voice-lock v4';
+const MARK = 'ca-voice-lock v5';
 /** 旧版标记：检测到就用 .ca-orig 还原后重打，避免重复插入。 */
-const OLD_MARKS = ['ca-voice-lock v1', 'ca-voice-lock v2', 'ca-voice-lock v3'];
+const OLD_MARKS = ['ca-voice-lock v4', 'ca-voice-lock v3', 'ca-voice-lock v2', 'ca-voice-lock v1'];
 const VOICE_FILE = 'westplay-lane-voice.js';
 const HUD_FILE = 'entry.js';
-const HUD_MARK = 'ca-real-dist v4';
-/** 旧版 HUD 标记：检测到就用 .ca-orig 还原后重打（v3 没改服务区/收费站卡片、变道提示与路口放大图触发阈值）。 */
-const OLD_HUD_MARKS = ['ca-real-dist v3', 'ca-real-dist v2', 'ca-real-dist v1'];
+const HUD_MARK = 'ca-real-dist v5';
+/** 旧版 HUD 标记：检测到就用 .ca-orig 还原后重打（v4 没改语音距离与油量续航）。 */
+const OLD_HUD_MARKS = ['ca-real-dist v4', 'ca-real-dist v3', 'ca-real-dist v2', 'ca-real-dist v1'];
 const CLUSTER_FILE = 'baibu-cluster.js';
-const CLUSTER_MARK = 'ca-real-dist-cluster v3';
-/** 旧版液晶仪表标记：v2 没改变道提示与路口放大图阈值。 */
-const OLD_CLUSTER_MARKS = ['ca-real-dist-cluster v2', 'ca-real-dist-cluster v1'];
+const CLUSTER_MARK = 'ca-real-dist-cluster v4';
+/** 旧版液晶仪表标记：v3 没改里程表与燃油续航。 */
+const OLD_CLUSTER_MARKS = ['ca-real-dist-cluster v3', 'ca-real-dist-cluster v2', 'ca-real-dist-cluster v1'];
 const LANES_FILE = 'westplay-lanes-v3.js';
 const LANES_MARK = 'ca-real-dist-lanes v1';
 
@@ -158,6 +158,51 @@ const PATCHES = [
       `      playing = true;\n` +
       `      shareVoice();\n` +
       `      player.play(item.clips).catch(error => report('[voice] ' + error.message)).finally(() => { playing = false; shareVoice(); player.pump(); });\n`,
+  },
+  {
+    name: '语音转向提示改用真实米数',
+    find:
+      `      const action = stepAction(input.step);\n` +
+      `      if (!action || !(input.gps > 0)) return;\n` +
+      `      const key = input.step.kind === 'arrive' ? 'arrive' : \`\${input.step.maneuver.node}:\${input.step.maneuver.turn}\`;\n` +
+      `      const metres = Number.isFinite(input.stepMetres) ? Math.max(0, input.stepMetres) : input.gps / (input.scale || VOICE_TIMING.defaultScale);\n`,
+    replace:
+      `      const action = stepAction(input.step);\n` +
+      `      if (!action || !(input.gps > 0)) return;\n` +
+      `      const key = input.step.kind === 'arrive' ? 'arrive' : \`\${input.step.maneuver.node}:\${input.step.maneuver.turn}\`;\n` +
+      `      /* ca-real-dist-voice v1 — 提示语里的距离用真实几何米数（realGps / stepMetres），不再用游戏放大的 GPS 米数。 */\n` +
+      `      const caRealMetres = Number.isFinite(input.realGps) ? Math.max(0, input.realGps) : (Number.isFinite(input.stepMetres) ? Math.max(0, input.stepMetres) : null);\n` +
+      `      const metres = caRealMetres !== null ? caRealMetres : input.gps / (input.scale || VOICE_TIMING.defaultScale);\n`,
+  },
+  {
+    name: '语音长路提示改用真实米数',
+    find: `          const far = longDistance(input.gps);\n`,
+    replace: `          const far = longDistance(metres);\n`,
+  },
+  {
+    name: '语音转向距离改用真实米数',
+    find: `      const distance = spokenDistance(input.gps);\n`,
+    replace: `      const distance = spokenDistance(metres);\n`,
+  },
+  {
+    name: '语音到达提示阈值改用真实米数',
+    find: `        if (input.gps < 60) { spoken.add(\`\${key}:near\`); say('arrived', ['arrived']); return; }\n`,
+    replace: `        if (metres < 60) { spoken.add(\`\${key}:near\`); say('arrived', ['arrived']); return; }\n`,
+  },
+  {
+    name: '语音沿途地点距离改用真实米数',
+    find: `      const speed = Math.max(input.speed ?? 0, 4), scale = input.scale || VOICE_TIMING.defaultScale;\n`,
+    replace: `      const speed = Math.max(input.speed ?? 0, 4);\n`,
+  },
+  {
+    name: '语音地点播报距离改用真实米数',
+    find: `        const distance = spokenDistance(place.metres * scale);\n`,
+    replace: `        const distance = spokenDistance(place.metres);\n`,
+  },
+  {
+    name: '语音收费站提前提示阈值改用真实米数',
+    find: `        if (early && !distance && seconds >= 8 && place.metres * scale >= 40) continue;\n`,
+    replace: `        if (early && !distance && seconds >= 8 && place.metres >= 40) continue;\n`,
   },
 ];
 
@@ -305,6 +350,20 @@ const HUD_BLOCK = `  /* ${HUD_MARK} — 百步 HUD 的剩余距离/时间/转向
     const scale = caHudRealScale();
     return scale > 0 && metres > 0 ? metres / scale : metres;
   }
+  // 游戏公里的燃料续航换成真实公里：有路线时按剩余路程的游戏/真实比例，没有时按当前比例。
+  function caHudRealKm(gameKm) {
+    try {
+      const st = api.state.live.getState();
+      const tel = st?.telemetry;
+      const nav = Number(tel?.navigationDistance);
+      if (tel && nav > 0) {
+        const trip = caRealTrip(st, tel);
+        if (trip && trip.metres > 0) return gameKm * trip.metres / nav;
+      }
+    } catch {}
+    const scale = caHudRealScale();
+    return scale > 0 ? gameKm / scale : gameKm;
+  }
   /* ${HUD_MARK} end */
 `;
 
@@ -350,7 +409,8 @@ const HUD_PATCHES = [
       `    minutes: (telemetry.navigationTime ?? 0) > 0 ? Math.round(telemetry.navigationTime / 60) : null,\n` +
       `    realLeft: caFeedTrip && caFeedTrip.metres > 0 ? Math.round(caFeedTrip.metres) : null,\n` +
       `    realMinutes: caFeedTrip && caFeedTrip.minutes > 0 ? Math.round(caFeedTrip.minutes) : null,\n` +
-      `    realArrive: caFeedTrip && caFeedTrip.minutes > 0 ? arriveAt : null,\n`,
+      `    realArrive: caFeedTrip && caFeedTrip.minutes > 0 ? arriveAt : null,\n` +
+      `    realScale: caHudRealScale() || null,\n`,
   },
   {
     name: 'HUD 转向距离改用真实米数',
@@ -467,6 +527,51 @@ const HUD_PATCHES = [
       `    return scale > 0 ? Math.round(game / scale / 5) * 5 : game;\n` +
       `  });\n`,
   },
+  {
+    name: 'HUD 油量续航改用真实公里',
+    find:
+      `  const detail = fuel ? \`续航约 \${api.ui.format.formatTripDistance(alert.range * 1000, text.decimal, mph)}\`\n`,
+    replace:
+      `  const detail = fuel ? \`续航约 \${api.ui.format.formatTripDistance(caHudRealKm(alert.range) * 1000, text.decimal, mph)}\`\n`,
+  },
+  {
+    name: '语音指南计算真实转向距离与剩余公里',
+    find:
+      `    const next = id !== null ? api.navigation.guidanceOf(route.distances, route.maneuvers, state.routeNext, nav) : null;\n` +
+      `    const sourceReady = !wpPluginBuild || wpLaneSource?.compatible !== false;\n`,
+    replace:
+      `    const next = id !== null ? api.navigation.guidanceOf(route.distances, route.maneuvers, state.routeNext, nav) : null;\n` +
+      `    let caRealGps = null, caRouteKm = nav / 1000;\n` +
+      `    try {\n` +
+      `      if (id !== null && telemetry && (telemetry.navigationDistance ?? 0) > 0) {\n` +
+      `        const st = next?.step;\n` +
+      `        if (st?.kind === 'turn' && st.maneuver?.node != null) {\n` +
+      `          const hit = caHudAlongNode(state, telemetry, st.maneuver.node);\n` +
+      `          if (hit) caRealGps = hit.metres;\n` +
+      `        } else if (st?.kind === 'arrive') {\n` +
+      `          const trip = caRealTrip(state, telemetry);\n` +
+      `          if (trip && trip.metres > 0) caRealGps = trip.metres;\n` +
+      `        }\n` +
+      `        const tripAll = caRealTrip(state, telemetry);\n` +
+      `        if (tripAll && tripAll.metres > 0) caRouteKm = tripAll.metres / 1000;\n` +
+      `      }\n` +
+      `    } catch {}\n` +
+      `    const sourceReady = !wpPluginBuild || wpLaneSource?.compatible !== false;\n`,
+  },
+  {
+    name: '语音指南传入真实转向距离',
+    find:
+      `      routeId: id, step: next?.step ?? null, then: next?.then ?? null, gps: next?.distance ?? 0,\n` +
+      `      speed: Math.abs(telemetry?.speed ?? 0), scale, paused,\n`,
+    replace:
+      `      routeId: id, step: next?.step ?? null, then: next?.then ?? null, gps: next?.distance ?? 0, realGps: caRealGps,\n` +
+      `      speed: Math.abs(telemetry?.speed ?? 0), scale, paused,\n`,
+  },
+  {
+    name: '语音剩余公里改用真实距离',
+    find: `      brief: settings.brief, navKm: nav / 1000, ...road,\n`,
+    replace: `      brief: settings.brief, navKm: caRouteKm, ...road,\n`,
+  },
 ];
 
 /** 液晶仪表页（baibu-cluster.js）行程显示：有真实字段就优先用，旧字段继续留给车道视图用。 */
@@ -481,6 +586,38 @@ function caRealAdvice(advice, feed) {
   const game = Number(feed?.left), real = Number(feed?.realLeft);
   const ratio = game > 0 && real > 0 ? game / real : 19;
   return { ...advice, distance: advice.distance / ratio };
+}
+function caRealScale(feed) {
+  const s = Number(feed?.realScale);
+  if (s > 1.5 && s < 40) return s;
+  const game = Number(feed?.left), real = Number(feed?.realLeft);
+  const route = game > 0 && real > 0 ? game / real : 0;
+  if (route > 1.5 && route < 40) return route;
+  return 19;
+}
+function caRealRange(km, feed) {
+  const v = Number(km);
+  if (!Number.isFinite(v)) return null;
+  const game = Number(feed?.left), real = Number(feed?.realLeft);
+  const route = game > 0 && real > 0 ? game / real : 0;
+  const scale = route > 1.5 && route < 40 ? route : caRealScale(feed);
+  return v / scale;
+}
+let caOdoGame = null, caOdoReal = null;
+function caRealOdo(odo, feed) {
+  const game = Number(odo);
+  if (!Number.isFinite(game)) return null;
+  const scale = caRealScale(feed);
+  if (caOdoGame === null || caOdoReal === null || game < caOdoGame - 0.001 || game - caOdoGame > 2000) {
+    caOdoGame = game;
+    caOdoReal = game / scale;
+    return caOdoReal;
+  }
+  if (game > caOdoGame) {
+    caOdoReal += (game - caOdoGame) / scale;
+    caOdoGame = game;
+  }
+  return caOdoReal;
 }
 /* ${CLUSTER_MARK} end */
 `;
@@ -522,6 +659,20 @@ const CLUSTER_PATCHES = [
       `      ? { kind: junctionKind, node: feed.junction.node, key: feed.junction.key + ':' + junctionKind, turn: turnKind, distance: caJunctionMetres } : null;\n` +
       `    if (junctionWant) junctionHeld = { want: junctionWant, until: 0 };\n` +
       `    else if (junctionHeld && !junctionHeld.until) junctionHeld = junctionHeld.want.distance < 60 ? { ...junctionHeld, until: tick + 3500 } : null;\n`,
+  },
+  {
+    name: '仪表里程表改用真实公里',
+    find: `    text(odo, Number.isFinite(cluster.odo) ? \`\${Math.round(mph ? cluster.odo / 1.609344 : cluster.odo).toLocaleString('zh-CN')} \${mph ? 'mi' : 'km'}\` : '');\n`,
+    replace:
+      `    const caOdo = caRealOdo(cluster.odo, feed);\n` +
+      `    text(odo, caOdo !== null ? \`\${Math.round(mph ? caOdo / 1.609344 : caOdo).toLocaleString('zh-CN')} \${mph ? 'mi' : 'km'}\` : '');\n`,
+  },
+  {
+    name: '仪表续航改用真实公里',
+    find: `    text(fuelValue, Number.isFinite(cluster.range) ? \`\${Math.round(mph ? cluster.range / 1.609344 : cluster.range)} \${mph ? 'mi' : 'km'}\` : '');\n`,
+    replace:
+      `    const caRange = caRealRange(cluster.range, feed);\n` +
+      `    text(fuelValue, caRange !== null ? \`\${Math.round(mph ? caRange / 1.609344 : caRange)} \${mph ? 'mi' : 'km'}\` : '');\n`,
   },
 ];
 

@@ -44,6 +44,50 @@ export function createVoicePlayer({ duck = () => {}, report = () => {} } = {}) {
   };
   return player;
 }
+
+const VOICE_TIMING = { far: 40, near: 14, now: 4, continueAfter: 90, defaultScale: 5 };
+const spokenDistance = gps => gps >= 40 && gps < 20500 ? 'd' + Math.round(gps) : null;
+const longDistance = gps => gps >= 20500 ? null : spokenDistance(gps);
+const stepAction = step => step?.kind === 'arrive' ? 'arrive' : step?.maneuver?.turn ?? null;
+
+export function createVoiceGuide() {
+  let stepKey = null, spoken = new Set();
+  const say = () => true;
+  return {
+    steps(input, now, push) {
+      const action = stepAction(input.step);
+      if (!action || !(input.gps > 0)) return;
+      const key = input.step.kind === 'arrive' ? 'arrive' : \`\${input.step.maneuver.node}:\${input.step.maneuver.turn}\`;
+      const metres = Number.isFinite(input.stepMetres) ? Math.max(0, input.stepMetres) : input.gps / (input.scale || VOICE_TIMING.defaultScale);
+      const seconds = metres / Math.max(input.speed ?? 0, 4);
+      if (key !== stepKey) {
+        if (stepKey !== null && !input.brief && seconds > VOICE_TIMING.continueAfter) {
+          const far = longDistance(input.gps);
+          push('turn', [far ? \`go.\${far}\` : 'continue']);
+        }
+        stepKey = key;
+      }
+      const distance = spokenDistance(input.gps);
+      const then = stepAction(input.then);
+      if (action === 'arrive') {
+        if (input.gps < 60) { spoken.add(\`\${key}:near\`); say('arrived', ['arrived']); return; }
+        return;
+      }
+      return distance;
+    },
+    places(input, now, push) {
+      const speed = Math.max(input.speed ?? 0, 4), scale = input.scale || VOICE_TIMING.defaultScale;
+      for (const place of input.places ?? []) {
+        const seconds = place.metres / speed;
+        const early = place.kind === 'toll' && input.tollLanes;
+        const distance = spokenDistance(place.metres * scale);
+        if (early && !distance && seconds >= 8 && place.metres * scale >= 40) continue;
+        return distance;
+      }
+      return null;
+    },
+  };
+}
 `;
 
 const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -59,7 +103,7 @@ try {
   const first = await run(process.execPath, [script, '--target', target]);
   assert.match(first.stdout, /将修改/, '第一次应报告将要修改');
   const patched = await readFile(target, 'utf8');
-  assert.ok(patched.includes('ca-voice-lock v4'), '补丁标记应写入');
+  assert.ok(patched.includes('ca-voice-lock v5'), '补丁标记应写入');
   assert.match(patched, /playing, queued: queue\.length/, 'v3 要单独写 playing：区分"真的在出声"和"队列里有被推迟的"');
   assert.match(patched, /setInterval\(shareVoice, CA_HEART_MS\)/, '要有心跳：只在状态变化时写，1.5 s 后信号就过期了');
   assert.match(patched, /globalThis\[CA_HEART_KEY\]/, '心跳必须是全局单例：播放器重建时清掉旧定时器，不能累积');
@@ -70,7 +114,25 @@ try {
   );
   assert.match(patched, /caDeferred < CA_DEFER_MAX/, '推后逻辑应写入');
   assert.match(patched, /priority \?\? 0\) >= 2/, '只对 priority ≥ 2 的提示推后');
+  assert.match(patched, /const far = longDistance\(metres\)/, '语音长路提示改用真实米数');
+  assert.match(patched, /const distance = spokenDistance\(metres\)/, '语音转向提示改用真实米数');
+  assert.match(patched, /if \(metres < 60\)/, '到达提示阈值改用真实米数');
+  assert.match(patched, /spokenDistance\(place\.metres\)/, '语音地点播报改用真实米数');
+  assert.match(patched, /place\.metres >= 40/, '收费站提前提示阈值改用真实米数');
   assert.match(first.stdout, /2\.1\.7/, '指纹里应带上百步版本');
+
+  const voiceMod = await import(`${pathToFileURL(target).href}?t=${Date.now()}`);
+  const voiceGuide = voiceMod.createVoiceGuide();
+  assert.equal(
+    voiceGuide.steps({ gps: 1900, realGps: 100, step: { kind: 'turn', maneuver: { node: 2, turn: 'right' } }, speed: 15, scale: 19 }, 0, () => {}),
+    'd100',
+    '语音转向提示应说真实 100 米，而不是游戏 1900 米',
+  );
+  assert.equal(
+    voiceGuide.places({ speed: 15, scale: 19, places: [{ key: 's', kind: 'service', metres: 1200, fast: true }] }, 0, () => {}),
+    'd1200',
+    '语音地点播报应说真实 1200 米，不再乘 GPS 比例',
+  );
 
   await access(backup);
   assert.equal(hash(await readFile(backup, 'utf8')), hash(FIXTURE), '备份必须是原始字节');
@@ -98,28 +160,28 @@ try {
   assert.equal(hash(await readFile(target, 'utf8')), hash(`${FIXTURE}\n${FIXTURE}`), '失败时不得写入');
 
   // v2 → v3 升级：旧补丁还在文件里时，不能直接再插一段，要先从备份还原
-  const v2 = patched.split('ca-voice-lock v4').join('ca-voice-lock v2');
+  const v2 = patched.split('ca-voice-lock v5').join('ca-voice-lock v2');
   await writeFile(target, v2, 'utf8');
   const upgrade = await run(process.execPath, [script, '--target', target]);
   assert.match(upgrade.stdout, /检测到旧补丁/, '认出旧版本');
   const upgraded = await readFile(target, 'utf8');
-  assert.ok(upgraded.includes('ca-voice-lock v4'), '升级到 v3');
+  assert.ok(upgraded.includes('ca-voice-lock v5'), '升级到 v3');
   assert.ok(!upgraded.includes('ca-voice-lock v2'), '旧标记不能残留');
   assert.match(upgraded, /setInterval\(shareVoice, CA_HEART_MS\)/, '升级后要有心跳');
   assert.equal((upgraded.match(/shareVoice\(\)/g) ?? []).length, 5, '不能重复插入补丁块');
 
   // v1 的老文件也能一路升到 v4
-  await writeFile(target, patched.split('ca-voice-lock v4').join('ca-voice-lock v1'), 'utf8');
+  await writeFile(target, patched.split('ca-voice-lock v5').join('ca-voice-lock v1'), 'utf8');
   const fromV1 = await run(process.execPath, [script, '--target', target]);
   assert.match(fromV1.stdout, /检测到旧补丁（ca-voice-lock v1）/);
-  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v4'), 'v1 也能升到 v4');
+  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v5'), 'v1 也能升到 v4');
 
   // v3 → v4 升级：已装 v3 的机器重跑补丁要升级到单例心跳
-  await writeFile(target, patched.split('ca-voice-lock v4').join('ca-voice-lock v3'), 'utf8');
+  await writeFile(target, patched.split('ca-voice-lock v5').join('ca-voice-lock v3'), 'utf8');
   const fromV3 = await run(process.execPath, [script, '--target', target]);
   assert.match(fromV3.stdout, /检测到旧补丁（ca-voice-lock v3）/, '认出 v3 旧补丁');
   const v4 = await readFile(target, 'utf8');
-  assert.ok(v4.includes('ca-voice-lock v4') && !v4.includes('ca-voice-lock v3'), 'v3 升到 v4，旧标记不残留');
+  assert.ok(v4.includes('ca-voice-lock v5') && !v4.includes('ca-voice-lock v3'), 'v3 升到 v4，旧标记不残留');
   assert.equal((v4.match(/shareVoice\(\)/g) ?? []).length, 5, 'v3 升级不能重复插入补丁块');
 
   // 百步升级覆盖补丁后重打：备份必须更新为新版本原文，否则 --restore 会还原成旧版本文件
@@ -133,12 +195,12 @@ try {
 
   const repatch = await run(process.execPath, [script, '--target', target]);
   assert.match(repatch.stdout, /将修改/, '升级后应能重新打补丁');
-  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v4'), '重打后带新标记');
+  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v5'), '重打后带新标记');
   assert.equal(hash(await readFile(backup, 'utf8')), hash(UPGRADED), '备份必须刷新为新版本原文');
 
   // --dry --restore 只报告，不改文件、不删指纹
   await run(process.execPath, [script, '--target', target, '--dry', '--restore']);
-  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v4'), 'dry restore 不能改动目标文件');
+  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v5'), 'dry restore 不能改动目标文件');
   await access(stamp);
 
   // 正常还原：回到升级后的原文，并清掉过期的补丁指纹
@@ -163,7 +225,7 @@ try {
   }
   assert.ok(refused, '备份与指纹不一致时必须拒绝还原');
   assert.equal(refused.code, 4, '退出码 4 表示指纹不一致');
-  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v4'), '拒绝还原时目标文件保持不动');
+  assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v5'), '拒绝还原时目标文件保持不动');
 
   console.log('patch.test.mjs 全部通过');
 } finally {
@@ -175,7 +237,7 @@ try {
 const HUD_FIXTURE = `export default async function activate(api) {
 const wpPaused = state => (state.telemetry?.paused ?? false) && !state.menuGone || !state.gameShown;
 const wpPluginBuild = true;
-let wpRouteToll = null, wpRouteStops = null;
+let wpRouteToll = null, wpRouteStops = null, wpLaneSource = null;
 const wpVoiceSeen = { live: true };
 
 function wpSameRoute(shown, route) { return !!shown && (shown.route === route || shown.id === route?.id); }
@@ -257,8 +319,26 @@ function wpClusterFeed({ state, telemetry, next, road, fresh = false, change = n
   };
   return { arrive: arriveAt, feed };
 }
+function WpTripAlert({ alert, text = { decimal: '.', arrival: '' } }) {
+  const mph = false, fuel = alert.kind === 'fuel';
+  const detail = fuel ? \`续航约 \${api.ui.format.formatTripDistance(alert.range * 1000, text.decimal, mph)}\`
+    : '';
+  return detail;
+}
+function voiceTickForTest(state, telemetry, route, nav, id, guide) {
+    const next = id !== null ? api.navigation.guidanceOf(route.distances, route.maneuvers, state.routeNext, nav) : null;
+    const sourceReady = !wpPluginBuild || wpLaneSource?.compatible !== false;
+    const scale = 19, paused = false, road = {}, settings = { brief: false };
+    const items = guide.update({
+      routeId: id, step: next?.step ?? null, then: next?.then ?? null, gps: next?.distance ?? 0,
+      speed: Math.abs(telemetry?.speed ?? 0), scale, paused,
+      brief: settings.brief, navKm: nav / 1000, ...road,
+    }, 0);
+    return { items, sourceReady };
+}
 return { hudTrip, hudTurn, realTrip: caRealTrip, feedTrip: wpClusterFeed, junctionMetres: WpJunctionCard, tollNow: wpTollNow,
-  routeStopsNow: wpRouteStopsNow, advice: WpLaneAdvice, setToll: value => { wpRouteToll = value; }, setStops: value => { wpRouteStops = value; } };
+  routeStopsNow: wpRouteStopsNow, advice: WpLaneAdvice, realKm: caHudRealKm, tripAlert: WpTripAlert, voiceTick: voiceTickForTest,
+  setToll: value => { wpRouteToll = value; }, setStops: value => { wpRouteStops = value; } };
 }
 `;
 
@@ -303,6 +383,12 @@ export function junctionPlan(feed, guide, hasRoute = true) {
     else if (junctionHeld && !junctionHeld.until) junctionHeld = junctionHeld.want.distance < 60 ? { ...junctionHeld, until: tick + 3500 } : null;
     return junctionWant;
 }
+export function barsForTest(cluster, feed, mph, text) {
+    const odo = {}, fuelValue = {};
+    text(odo, Number.isFinite(cluster.odo) ? \`\${Math.round(mph ? cluster.odo / 1.609344 : cluster.odo).toLocaleString('zh-CN')} \${mph ? 'mi' : 'km'}\` : '');
+    text(fuelValue, Number.isFinite(cluster.range) ? \`\${Math.round(mph ? cluster.range / 1.609344 : cluster.range)} \${mph ? 'mi' : 'km'}\` : '');
+    return [odo.v, fuelValue.v];
+}
 `;
 
 const LANES_FIXTURE = `const tellsChange = plan => !!plan && (!!plan.wrong || !!plan.change && !(plan.change.distance > plan.change.notice));
@@ -329,7 +415,7 @@ try {
   const first = await run(process.execPath, [script, '--target', hudTarget]);
   assert.match(first.stdout, /将修改/, '第一次应报告将要修改');
   const patched = await readFile(hudTarget, 'utf8');
-  assert.ok(patched.includes('ca-real-dist v4'), 'HUD 补丁标记应写入');
+  assert.ok(patched.includes('ca-real-dist v5'), 'HUD 补丁标记应写入');
   assert.match(patched, /const caTrip = caRealTrip\(state, telemetry\)/, 'trip 选择器应改用真实距离');
   assert.match(patched, /formatTripDistance\(caTrip\.metres/, '距离格式化应接收真实米数');
   assert.match(patched, /realLeft: caFeedTrip/, '仪表数据应附带真实剩余距离');
@@ -342,14 +428,22 @@ try {
   assert.match(patched, /caHudRealAdvice\(advice\.distance\)/, 'HUD 变道提示距离应换算为真实米数');
   assert.match(patched, /Math\.round\(caHudRealAdvice\(change\.distance\)\)/, '仪表变道提示距离应换算为真实米数');
   assert.match(patched, /caHudAlongNode\(state, telemetry, maneuver\.node\)/, '路口放大图应按真实米数触发');
+  assert.match(patched, /caHudRealKm\(alert\.range\)/, 'HUD 油量续航应换算为真实公里');
+  assert.match(patched, /realScale: caHudRealScale\(\) \|\| null/, '仪表数据应附带当前真实比例');
+  assert.match(patched, /realGps: caRealGps/, '语音指南应收到真实转向距离');
+  assert.match(patched, /navKm: caRouteKm/, '语音剩余公里应改用真实公里');
   await access(`${hudTarget}.ca-orig`);
   await access(path.join(hudDir, 'hud-real-patch.json'));
   const patchedCluster = await readFile(clusterTarget, 'utf8');
-  assert.ok(patchedCluster.includes('ca-real-dist-cluster v3'), '液晶仪表补丁标记应写入');
+  assert.ok(patchedCluster.includes('ca-real-dist-cluster v4'), '液晶仪表补丁标记应写入');
   assert.match(patchedCluster, /const caTurnMetres = Number\(feed\?\.realDistance\)/, '仪表转向卡片应优先用真实距离');
   assert.match(patchedCluster, /function caRealAdvice\(advice, feed\)/, '仪表应有变道距离真实换算');
   assert.match(patchedCluster, /caRealAdvice\(info\?\.change, feed\)/, '仪表车道视图兜底变道距离应换算');
   assert.match(patchedCluster, /const caJunctionMetres = Number\(feed\?\.realDistance\)/, '仪表路口放大图应按真实米数触发');
+  assert.match(patchedCluster, /function caRealOdo\(odo, feed\)/, '仪表应有里程表真实换算');
+  assert.match(patchedCluster, /function caRealRange\(km, feed\)/, '仪表应有续航真实换算');
+  assert.match(patchedCluster, /caRealOdo\(cluster\.odo, feed\)/, '仪表里程表显示应换算为真实公里');
+  assert.match(patchedCluster, /caRealRange\(cluster\.range, feed\)/, '仪表续航显示应换算为真实公里');
   await access(`${clusterTarget}.ca-orig`);
   await access(path.join(hudDir, 'cluster-real-patch.json'));
   const patchedLanes = await readFile(lanesTarget, 'utf8');
@@ -368,19 +462,25 @@ try {
   const mod = await import(`${pathToFileURL(hudTarget).href}?t=${Date.now()}`);
   const state = { route: { id: 'r1', distances: [38000, 0], nodes: [{ position: [0, 0] }, { position: [0, 2000] }] }, clockShift: 0 };
   const telemetry = { navigationDistance: 38000, navigationTime: 1800, x: 0, z: 200 };
-  const makeApi = (current) => ({
-    map: { current: () => current },
-    state: { live: (select) => select({ route: state.route, telemetry }) },
-    navigation: { useGuidance: () => ({ step: { kind: 'turn', maneuver: { node: 1, turn: 'right' } }, distance: '38 公里' }) },
-    ui: {
-      format: {
-        formatGameTime: (t) => `T${t}`,
-        cabClock: () => 100,
-        formatTripTime: (m) => `${Math.round(m)} 分钟`,
-        formatTripDistance: (m) => `${Math.round(m)} km`,
+  const makeApi = (current) => {
+    const liveState = { route: state.route, telemetry };
+    return {
+      map: { current: () => current },
+      state: { live: Object.assign((select) => select(liveState), { getState: () => liveState }) },
+      navigation: {
+        useGuidance: () => ({ step: { kind: 'turn', maneuver: { node: 1, turn: 'right' } }, distance: '38 公里' }),
+        guidanceOf: (distances, maneuvers, routeNext, nav) => ({ step: { kind: 'turn', maneuver: { node: 1, turn: 'right' } }, then: null, distance: nav }),
       },
-    },
-  });
+      ui: {
+        format: {
+          formatGameTime: (t) => `T${t}`,
+          cabClock: () => 100,
+          formatTripTime: (m) => `${Math.round(m)} 分钟`,
+          formatTripDistance: (m) => `${Math.round(m)} km`,
+        },
+      },
+    };
+  };
   const shown = { route: state.route, spans: [[[0, 0], [0, 2000]]] };
   const appA = await mod.default(makeApi({ routeShown: shown, data: { scale: 19 } }));
   const tripA = appA.hudTrip(state, telemetry, {}, { decimal: '.', arrival: '到达' });
@@ -452,6 +552,15 @@ try {
   assert.equal(feedC.feed.advice.change.distance, 100, '仪表变道提示应优先用真实 100 米');
   assert.equal(feedC.feed.change.distance, 1900, '原 change.distance 仍保持游戏口径');
   assert.equal(appA.junctionMetres({ kind: 'turn', maneuver: { node: 1, turn: 'right' } }), 1800, '路口放大图触发距离应按真实米数计算');
+  assert.equal(feedA.feed.realScale, 19, '仪表数据附带当前真实比例');
+  assert.ok(Math.abs(appA.realKm(3800) - 180) < 0.01, 'HUD 油量续航按剩余路程比例换算为真实公里');
+  assert.equal(appA.tripAlert({ alert: { kind: 'fuel', range: 3800 } }), '续航约 180000 km', 'HUD 油量告警显示真实续航');
+  let voiceInput = null;
+  const fakeGuide = { update(input) { voiceInput = input; return []; } };
+  appA.voiceTick(state, telemetry, { ...state.route, maneuvers: [] }, 38000, 'r1', fakeGuide);
+  assert.equal(voiceInput.gps, 38000, '语音仍保留游戏 GPS 米数给到达/回退逻辑');
+  assert.equal(Math.round(voiceInput.realGps), 1800, '语音指南收到真实 1800 米');
+  assert.ok(Math.abs(voiceInput.navKm - 1.8) < 0.01, '语音剩余全程公里改用真实 1.8 公里');
 
   // 拿不到 routeShown 时按地图 scale 回退：38000 / 19 = 2000 m。
   const appB = await mod.default(makeApi({ routeShown: null, data: { scale: 19 } }));
@@ -495,6 +604,15 @@ try {
     100,
     '仪表变道提示优先用车道视图真实米数，不按比例估算',
   );
+  const textFn = (node, value) => { node.v = value; };
+  assert.deepEqual(
+    clusterMod.barsForTest({ odo: 38000, range: 1900 }, { left: 38000, realLeft: 2000, realScale: 19 }, false, textFn),
+    ['2,000 km', '100 km'],
+    '仪表里程表与续航按真实公里显示',
+  );
+  const bars2 = clusterMod.barsForTest({ odo: 38060, range: 1900 }, { left: 38000, realLeft: 2000, realScale: 3 }, false, textFn);
+  assert.equal(bars2[0], '2,020 km', '里程表按行驶增量与当地比例累计真实公里');
+  assert.equal(bars2[1], '100 km', '续航优先按剩余路程游戏/真实比例换算');
   const lanesMod = await import(`${pathToFileURL(lanesTarget).href}?t=${Date.now()}`);
   const advice = lanesMod.adviceFrom({ change: { side: 1, lanes: 1, distance: 100 } }, {}, 0, 19);
   assert.equal(advice.distance, 1900, '车道视图保留原游戏口径 distance');
@@ -505,18 +623,18 @@ try {
   assert.equal(hash(await readFile(clusterTarget, 'utf8')), hash(CLUSTER_FIXTURE), '液晶仪表还原到原始字节');
   assert.equal(hash(await readFile(lanesTarget, 'utf8')), hash(LANES_FIXTURE), '车道视图还原到原始字节');
 
-  // 旧版 v3/v2/v1 标记：从 .ca-orig 还原后自动升级到 v4；液晶仪表 v2 升到 v3。
-  await writeFile(hudTarget, patched.split('ca-real-dist v4').join('ca-real-dist v3'), 'utf8');
-  await writeFile(clusterTarget, patchedCluster.split('ca-real-dist-cluster v3').join('ca-real-dist-cluster v2'), 'utf8');
+  // 旧版 v4/v3 标记：从 .ca-orig 还原后自动升级到 v5/v4。
+  await writeFile(hudTarget, patched.split('ca-real-dist v5').join('ca-real-dist v4'), 'utf8');
+  await writeFile(clusterTarget, patchedCluster.split('ca-real-dist-cluster v4').join('ca-real-dist-cluster v3'), 'utf8');
   const upgraded = await run(process.execPath, [script, '--target', hudTarget]);
-  assert.match(upgraded.stdout, /检测到旧补丁（ca-real-dist v3）/, '认出旧版 HUD 补丁');
-  assert.match(upgraded.stdout, /检测到旧补丁（ca-real-dist-cluster v2）/, '认出旧版液晶仪表补丁');
+  assert.match(upgraded.stdout, /检测到旧补丁（ca-real-dist v4）/, '认出旧版 HUD 补丁');
+  assert.match(upgraded.stdout, /检测到旧补丁（ca-real-dist-cluster v3）/, '认出旧版液晶仪表补丁');
   const v4 = await readFile(hudTarget, 'utf8');
-  assert.ok(v4.includes('ca-real-dist v4') && !v4.includes('ca-real-dist v3'), '旧 HUD 标记不能残留');
-  assert.equal((v4.match(/ca-real-dist v4 end/g) ?? []).length, 1, '升级不能重复插入计算块');
+  assert.ok(v4.includes('ca-real-dist v5') && !v4.includes('ca-real-dist v4'), '旧 HUD 标记不能残留');
+  assert.equal((v4.match(/ca-real-dist v5 end/g) ?? []).length, 1, '升级不能重复插入计算块');
   const clusterV3 = await readFile(clusterTarget, 'utf8');
-  assert.ok(clusterV3.includes('ca-real-dist-cluster v3') && !clusterV3.includes('ca-real-dist-cluster v2'), '旧仪表标记不能残留');
-  assert.equal((clusterV3.match(/ca-real-dist-cluster v3 end/g) ?? []).length, 1, '升级不能重复插入公式块');
+  assert.ok(clusterV3.includes('ca-real-dist-cluster v4') && !clusterV3.includes('ca-real-dist-cluster v3'), '旧仪表标记不能残留');
+  assert.equal((clusterV3.match(/ca-real-dist-cluster v4 end/g) ?? []).length, 1, '升级不能重复插入公式块');
 
   await run(process.execPath, [script, '--target', hudTarget, '--restore']);
 

@@ -33,7 +33,7 @@ function Restore-BaibuPatch {
   if (-not (Test-Path -LiteralPath $target) -or -not (Test-Path -LiteralPath $backup)) { return }
   $text = [System.IO.File]::ReadAllText($target)
   $marked = $false
-  foreach ($mark in @('ca-voice-lock v4', 'ca-voice-lock v3', 'ca-voice-lock v2', 'ca-voice-lock v1')) {
+  foreach ($mark in @('ca-voice-lock v5', 'ca-voice-lock v4', 'ca-voice-lock v3', 'ca-voice-lock v2', 'ca-voice-lock v1')) {
     if ($text.Contains($mark)) { $marked = $true; break }
   }
   if (-not $marked) { return }
