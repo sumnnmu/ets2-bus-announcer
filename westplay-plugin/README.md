@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.7.2
+# 客运报站 · WestPlay 车机插件 1.7.3
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的协作补丁（语音握手 + 百步 HUD 真实公里数，见「语音协作」）。
 
@@ -7,7 +7,14 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 主屏有「客运报站」应用：看下一站、剩余距离、班次进度，调设置、试听
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
-- 打了协作补丁后，百步导航 HUD 与液晶仪表的剩余距离 / 剩余时间 / 转向距离也按真实公里数显示
+- 打了协作补丁后，百步导航 HUD 与液晶仪表的剩余距离 / 剩余时间 / 转向距离 / 服务区与收费站卡片 / 变道提示也按真实公里数显示
+
+## 1.7.3 变化
+
+- 修复百步服务区 / 收费站 / 休息区 / 加油站卡片仍显示游戏模拟公里的问题：HUD 卡片与详情卡片直接使用路线折线真实米数，液晶仪表服务区卡片 `restStop.metres` 同步改用真实米数，收费站提前提示与近处卡片也改用车道视图真实米数。
+- 修复百步变道提示距离仍显示游戏模拟米数的问题：车道视图 `adviceFrom` 额外输出真实几何米数 `realDistance`（原 `distance` 保留给报站让路预测），HUD 与液晶仪表显示时优先使用，缺该字段时按剩余路程比例回退。
+- 修复百步路口放大图出现时机与到站「即将」阈值仍按游戏米数判断的问题：HUD 与液晶仪表改按真实米数 800 m / 320 m 触发路口放大图，到目的地「即将」按真实 15 m 判断。
+- 补丁标记升级：HUD `ca-real-dist v3 → v4`、液晶仪表 `ca-real-dist-cluster v2 → v3`，新增车道视图补丁 `ca-real-dist-lanes v1`（`westplay-lanes-v3.js`，指纹 `lanes-real-patch.json`）；旧补丁自动从 `.ca-orig` 还原后升级。
 
 ## 1.7.2 变化
 
@@ -116,8 +123,8 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup-v1.7.2.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击弹出图形安装界面，确认输出目录后点「安装」即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.7.2.exe patch --restore` 等补丁子命令。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.7.3.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击弹出图形安装界面，确认输出目录后点「安装」即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.7.3.exe patch --restore` 等补丁子命令。
 安装后会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
@@ -288,23 +295,25 @@ get busy() { return playing || queue.length > 0; }
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.7.2.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.7.2.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.7.3.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.7.3.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.7.2.exe patch`、`CoachAnnouncer-Setup-v1.7.2.exe patch --dry`、`CoachAnnouncer-Setup-v1.7.2.exe patch --restore`、
-`CoachAnnouncer-Setup-v1.7.2.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.7.3.exe patch`、`CoachAnnouncer-Setup-v1.7.3.exe patch --dry`、`CoachAnnouncer-Setup-v1.7.3.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.7.3.exe patch --target <file>`。
 
 改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
-真实公里数 HUD 补丁同样只新增（`ca-real-dist v3`，`entry.js` 顶部新增 `caRealTrip` / `caHudAlongNode` 等函数，把 `WpLaneHud` 的
-`trip` 选择器改用真实米数与按比例换算的剩余时间，转向卡片改用到转向节点的真实距离，并让 `wpClusterFeed` 额外写出 `realLeft / realMinutes / realArrive / realDistance`），
+真实公里数 HUD 补丁同样只新增（`ca-real-dist v4`，`entry.js` 顶部新增 `caRealTrip` / `caHudAlongNode` / `caHudRealScale` / `caHudRealAdvice` 等函数，把 `WpLaneHud` 的
+`trip` 选择器改用真实米数与按比例换算的剩余时间，转向卡片、路口放大图与无障碍标签改用真实距离，服务区/收费站卡片与变道提示改用真实米数，并让 `wpClusterFeed` 额外写出 `realLeft / realMinutes / realArrive / realDistance` 并把变道提示距离换算成真实米数），
 备份为 `entry.js.ca-orig`，指纹记在 `baibu/.install/hud-real-patch.json`；
-液晶仪表页补丁（`ca-real-dist-cluster v2`）让 `baibu-cluster.js` 的 `tripText / tripParts` 与转向卡片优先显示真实字段，
-备份为 `baibu-cluster.js.ca-orig`，指纹记在 `baibu/.install/cluster-real-patch.json`。
-三个文件各自幂等、各自可回滚；`--restore` 会把每个文件与自己的指纹比对，
+液晶仪表页补丁（`ca-real-dist-cluster v3`）让 `baibu-cluster.js` 的 `tripText / tripParts`、转向卡片、变道提示与路口放大图优先按真实米数显示与触发，
+备份为 `baibu-cluster.js.ca-orig`，指纹记在 `baibu/.install/cluster-real-patch.json`；
+车道视图补丁（`ca-real-dist-lanes v1`）让 `westplay-lanes-v3.js` 的 `adviceFrom` 额外输出真实几何米数 `realDistance`，
+备份为 `westplay-lanes-v3.js.ca-orig`，指纹记在 `baibu/.install/lanes-real-patch.json`。
+四个文件各自幂等、各自可回滚；`--restore` 会把每个文件与自己的指纹比对，
 不一致（旧版本备份）或目标文件没有补丁标记时拒绝/跳过还原，避免把百步降级，还原成功后会清掉指纹。
 打完要**彻底退出 `westplay.exe`** 再开。
 
@@ -313,7 +322,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.7.2
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.7.2`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.7.3`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。

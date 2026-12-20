@@ -382,7 +382,7 @@ function makeGuiSteps() {
 }
 
 /**
- * 百步地图补丁状态：语音协作、真实公里数 HUD 与液晶仪表行程三个文件都要带标记才算就绪。
+ * 百步地图补丁状态：语音协作、真实公里数 HUD、液晶仪表行程与车道视图变道距离都要带标记才算就绪。
  * @param {string} pluginsRoot
  */
 async function baibuPatchState(pluginsRoot) {
@@ -391,6 +391,7 @@ async function baibuPatchState(pluginsRoot) {
   let voiceMarked = false;
   let hudMarked = true;
   let clusterMarked = true;
+  let lanesMarked = true;
   try {
     voiceMarked = (await readFile(voiceFile, 'utf8')).includes(PATCH_MARKS.voice);
   } catch {
@@ -412,7 +413,15 @@ async function baibuPatchState(pluginsRoot) {
       clusterMarked = false;
     }
   }
-  return { installed: true, ready: voiceMarked && hudMarked && clusterMarked };
+  const lanesFile = path.join(pluginsRoot, 'baibu', 'westplay-lanes-v3.js');
+  if (await exists(lanesFile)) {
+    try {
+      lanesMarked = (await readFile(lanesFile, 'utf8')).includes(PATCH_MARKS.lanes);
+    } catch {
+      lanesMarked = false;
+    }
+  }
+  return { installed: true, ready: voiceMarked && hudMarked && clusterMarked && lanesMarked };
 }
 
 /** 读取插件版本号：SEA 直接从内嵌资产读，不依赖临时解包。 */
