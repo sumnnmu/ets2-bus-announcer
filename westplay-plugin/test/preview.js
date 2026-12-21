@@ -1,6 +1,7 @@
 // 预览公共逻辑：把假数据喂给真实 UI，按 window.SHOT 决定尺寸和状态。
 // 实机是 800×480；1200×840 用来确认大屏不塌。
 import { createAppPage } from '../ui/app.js';
+import { VERSION } from '../version.js';
 
 const shot = window.SHOT || {};
 // URL 上的 ?w=&h=&empty=&paused=&last=&settings= 覆盖默认值，方便临时看别的状态。
@@ -64,7 +65,7 @@ const ctx = {
   baibuLabel: () => '默认开',
   baibuRoad: () => null,
   baibuRunning: () => false,
-  build: '1.1.2',
+  build: VERSION,
 };
 
 const api = { log: (value) => console.log(value), asset: (path) => `../${path}` };
@@ -75,6 +76,13 @@ if (note) {
   note.textContent = shot.empty
     ? `${width}×${height} 空状态：未在客运任务中`
     : `${width}×${height} 假数据：法鲁 · 5.6 km · 第 1/3 站 · 班次第 2/5 段 · 82 km/h`;
+}
+// ?clean=1：去掉底部说明与页面留白，供 README 展示截图使用
+if (query.has('clean')) {
+  document.body.style.background = '#1f1f1f';
+  host.style.margin = '0';
+  host.style.borderRadius = '0';
+  if (note) note.style.display = 'none';
 }
 
 if (shot.settings) {
