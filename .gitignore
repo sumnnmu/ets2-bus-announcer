@@ -7,3 +7,7 @@ dist/
 node_modules/
 westplay-plugin/build/
 release-notes.md
+# 设计稿与旧版源码不随仓库跟踪（本地保留即可）
+*.miora
+westplay-plugin/test/*-preview.png
+westplay-plugin/.legacy-*/
