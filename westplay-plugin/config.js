@@ -17,7 +17,6 @@ export const SETTING_DEFAULTS = {
   voiceYield: 'auto',
   welcome: false,
   realDistance: true,
-  duckMusic: true,
 };
 
 /** 提前播报距离（米）的夹取范围与步长。 */

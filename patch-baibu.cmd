@@ -35,12 +35,12 @@ goto done
 
 :dry
 echo [dry run] check patch anchors only, no file is written
-node "%~dp0westplay-plugin\tools\patch-baibu.mjs" --dry
+node "%~dp0westplay-plugin\tools\patch-baibu.mjs" %*
 goto done
 
 :restore
 echo Restoring original Baibu files...
-node "%~dp0westplay-plugin\tools\patch-baibu.mjs" --restore
+node "%~dp0westplay-plugin\tools\patch-baibu.mjs" %*
 goto done
 
 :done

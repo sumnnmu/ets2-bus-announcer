@@ -57,7 +57,6 @@ function loadSettings(api) {
     voiceYield: YIELD_MODES.includes(yieldMode) ? yieldMode : SETTING_DEFAULTS.voiceYield,
     welcome: api.storage.get('welcome', SETTING_DEFAULTS.welcome) === true,
     realDistance: api.storage.get('realDistance', SETTING_DEFAULTS.realDistance) !== false,
-    duckMusic: api.storage.get('duckMusic', SETTING_DEFAULTS.duckMusic) !== false,
   };
 }
 
@@ -79,7 +78,6 @@ export function activate(raw) {
   const baibu = createBaibu();
   const audio = createAudio(api, {
     log: api.log,
-    duckMusic: settings.duckMusic,
     // 宿主的 duck 只有一个开关，百步也在用。它还在说话时我们先别松，
     // 否则音乐会在导航念到一半时被掀起来——这一步只是错开，不是压它。
     shouldDeferRelease: () => baibu.speaking().busy,
@@ -114,7 +112,7 @@ export function activate(raw) {
   /**
    * 音量分两档，不再固定压到 0.68：
    *   - 常态：按用户设置（百步是满音量，我们再压就听不清报站了）；
-   *   - 真的叠在一起（让路超时那一瞬间）：0.45，让它先说。
+   *   - 真的叠在一起（让路超时那一瞬间）：0.5，让它先说。
    * 压的是我们自己，不是百步——宿主压不到它的语音图。
    * @param {boolean} overlap
    */

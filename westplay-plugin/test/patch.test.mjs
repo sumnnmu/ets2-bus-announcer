@@ -1,13 +1,14 @@
 // 补丁脚本自测：幂等、可回滚、锚点不唯一时拒绝写入。
 // 用一个精简的假 player 骨架，锚点文本必须与真实 westplay-lane-voice.js 一字不差。
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, readdir, mkdir, rm, access } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
+import { PATCH_FILES } from '../tools/patch-lib.mjs';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('../tools/patch-baibu.mjs', import.meta.url));
@@ -652,4 +653,54 @@ try {
   console.log('patch.test.mjs HUD 部分全部通过');
 } finally {
   await rm(hudDir, { recursive: true, force: true });
+}
+
+// ---- 补丁清单（卸载脚本等外部调用方共用）----
+{
+  assert.deepEqual(
+    PATCH_FILES.map((spec) => spec.file),
+    ['westplay-lane-voice.js', 'entry.js', 'baibu-cluster.js', 'westplay-lanes-v3.js'],
+    'PATCH_FILES 必须覆盖四个被补丁改过的百步文件',
+  );
+  const byId = Object.fromEntries(PATCH_FILES.map((spec) => [spec.id, spec]));
+  assert.ok(byId.voice.mark === 'ca-voice-lock v5' && byId.voice.stampName === 'voice-bus-patch.json' && byId.voice.oldMarks.includes('ca-voice-lock v4'));
+  assert.ok(byId.hud.mark === 'ca-real-dist v5' && byId.hud.oldMarks.includes('ca-real-dist v4') && byId.hud.stampName === 'hud-real-patch.json');
+  assert.ok(byId.cluster.mark === 'ca-real-dist-cluster v4' && byId.cluster.oldMarks.includes('ca-real-dist-cluster v3'));
+  assert.ok(byId.lanes.mark === 'ca-real-dist-lanes v1' && byId.lanes.stampName === 'lanes-real-patch.json');
+}
+
+// ---- 多文件一起打补丁：后一个文件写指纹失败时，已写的文件与指纹要回滚 ----
+const rollDir = await mkdtemp(path.join(tmpdir(), 'ca-rollback-'));
+try {
+  const rollVoice = path.join(rollDir, 'westplay-lane-voice.js');
+  const rollHud = path.join(rollDir, 'entry.js');
+  const stampDir = path.join(rollDir, '.install');
+  await mkdir(stampDir, { recursive: true });
+  await writeFile(path.join(rollDir, 'plugin.json'), JSON.stringify({ id: 'baibu', version: '2.1.7' }), 'utf8');
+  await writeFile(rollVoice, FIXTURE, 'utf8');
+  await writeFile(rollHud, HUD_FIXTURE, 'utf8');
+  // 把 HUD 的指纹文件名占成一个目录：写临时文件成功，但 rename 覆盖目录必失败（两个平台一致）。
+  await mkdir(path.join(stampDir, 'hud-real-patch.json'));
+
+  let rollFailed = null;
+  try {
+    await run(process.execPath, [script, '--target', rollVoice]);
+  } catch (error) {
+    rollFailed = error;
+  }
+  assert.ok(rollFailed && rollFailed.code === 1, '写指纹失败必须以退出码 1 结束');
+  assert.match(String(rollFailed.stderr ?? ''), /已回滚/, '失败信息应说明已回滚');
+  assert.equal(hash(await readFile(rollVoice, 'utf8')), hash(FIXTURE), '语音文件必须回滚到原文');
+  assert.equal(hash(await readFile(rollHud, 'utf8')), hash(HUD_FIXTURE), 'HUD 文件必须保持原文');
+  const leftovers = [...(await readdir(rollDir)), ...(await readdir(stampDir))].filter((name) => name.includes('.ca-tmp'));
+  assert.deepEqual(leftovers, [], '失败后不得留下临时文件');
+  let voiceStampExists = true;
+  try {
+    await access(path.join(stampDir, 'voice-bus-patch.json'));
+  } catch {
+    voiceStampExists = false;
+  }
+  assert.equal(voiceStampExists, false, '回滚后不得残留语音指纹');
+} finally {
+  await rm(rollDir, { recursive: true, force: true });
 }

@@ -160,7 +160,7 @@ export function createAnnouncer(options) {
   let welcomeStageCount = 0;
   let welcomeStageIndex = -1;
   /**
-   * @type {null | {kind: ClipKind, key: string, stopKey: string, slug: string, name: string, stopNode: number, deadline: number, queuedAt: number, form: 'full'|'core'|'name'}}
+   * @type {null | {kind: ClipKind, key: string, stopKey: string, slug: string, name: string, stopNode: number, queuedAt: number, form: 'full'|'core'|'name'}}
    */
   let pending = null;
   /**
@@ -309,7 +309,6 @@ export function createAnnouncer(options) {
       slug: trip.slug,
       name: trip.name,
       stopNode: trip.stopNode,
-      deadline: t + yieldWaitMs,
       queuedAt: t,
       form: 'full',
     };
@@ -443,10 +442,8 @@ export function createAnnouncer(options) {
     // 此时仍算在播，避免按名义时长提前接话把长播报尾部切掉。
     const ready = Math.max(lastAt + minGapMs, playingUntil);
     if (playingActive || t < ready) {
-      if (!canPreempt(pending.kind, playingKind, t - lastAt)) {
-        pending.deadline = Math.max(pending.deadline, ready);
-        return;
-      }
+      // 上一条还没播完就不抢：等下一条 tick 再看，等待上限由 queuedAt + waitCap 控制。
+      if (!canPreempt(pending.kind, playingKind, t - lastAt)) return;
     }
 
     const verdict = shouldYield();
@@ -701,7 +698,6 @@ export function createAnnouncer(options) {
           slug: trip.slug,
           name: trip.name,
           stopNode: trip.stopNode,
-          deadline: t + yieldWaitMs,
           queuedAt: t,
           form: 'full',
         };

@@ -22,13 +22,12 @@
  *       车道视图 ca-real-dist-lanes v1（变道提示附带真实米数）。
  */
 
-import { readFile, writeFile, copyFile, mkdir, access, unlink } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { readFile, writeFile, copyFile, mkdir, unlink, rename } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
+import { exists, findInstalledWestPlay } from './locate.mjs';
 
-const DEFAULT_DIR = 'D:/rj/WestPlay/ui/plugins/baibu';
-const DEFAULT_TARGET = `${DEFAULT_DIR}/westplay-lane-voice.js`;
 const MARK = 'ca-voice-lock v5';
 /** 旧版标记：检测到就用 .ca-orig 还原后重打，避免重复插入。 */
 const OLD_MARKS = ['ca-voice-lock v4', 'ca-voice-lock v3', 'ca-voice-lock v2', 'ca-voice-lock v1'];
@@ -730,14 +729,75 @@ const SPECS = [
   },
 ];
 
-/** @param {string} file */
-async function exists(file) {
+/**
+ * 每个被补丁改到的百步文件（语音 / HUD / 液晶仪表 / 车道视图）。
+ * 卸载脚本等外部调用方只认这份清单，不再各自手抄文件名、标记与指纹文件名。
+ */
+export const PATCH_FILES = Object.freeze(
+  SPECS.map((spec) =>
+    Object.freeze({
+      id: spec.id,
+      file: spec.file,
+      mark: spec.mark,
+      oldMarks: Object.freeze([...spec.oldMarks]),
+      stampName: spec.stampName,
+    }),
+  ),
+);
+
+/** 同目录临时文件 → rename 覆盖：写一半失败也不会把目标文件截断。 */
+/** @param {string} file @param {string} data */
+async function writeAtomic(file, data) {
+  const tmp = `${file}.ca-tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
   try {
-    await access(file);
-    return true;
-  } catch {
-    return false;
+    await writeFile(tmp, data, 'utf8');
+    await rename(tmp, file);
+  } catch (error) {
+    try {
+      await unlink(tmp);
+    } catch {
+      /* 临时文件没写出来 */
+    }
+    throw error;
   }
+}
+
+/** @param {string} from @param {string} to */
+async function copyAtomic(from, to) {
+  const tmp = `${to}.ca-tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    await copyFile(from, tmp);
+    await rename(tmp, to);
+  } catch (error) {
+    try {
+      await unlink(tmp);
+    } catch {
+      /* 临时文件没写出来 */
+    }
+    throw error;
+  }
+}
+
+/**
+ * 不带 --target 时找百步插件目录：显式 WESTPLAY_DIR → 与插件同级的 baibu → 注册表 / 常见路径。
+ * 找不到返回 null（不退回任何写死的开发机路径）。
+ * @param {string} baseDir
+ */
+async function locateBaibuDir(baseDir) {
+  const envDir = process.env.WESTPLAY_DIR;
+  if (envDir) {
+    const candidate = path.join(path.resolve(envDir), 'ui', 'plugins', 'baibu');
+    if (await exists(path.join(candidate, VOICE_FILE))) return candidate;
+  }
+  /** 插件被复制到 <WestPlay>/ui/plugins/coachannouncer 后，百步就是同级目录。 */
+  const siblingDir = path.resolve(baseDir, '../../baibu');
+  if (await exists(path.join(siblingDir, VOICE_FILE))) return siblingDir;
+  const installed = await findInstalledWestPlay({ env: false });
+  if (installed) {
+    const candidate = path.join(installed.root, 'ui', 'plugins', 'baibu');
+    if (await exists(path.join(candidate, VOICE_FILE))) return candidate;
+  }
+  return null;
 }
 
 /** 百步插件目录里的 plugin.json 版本，用来做升级指纹。 */
@@ -796,9 +856,14 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
   if (targetArg >= 0) {
     dir = path.dirname(path.resolve(argv[targetArg + 1]));
   } else {
-    /** 插件被复制到 <WestPlay>/ui/plugins/coachannouncer 后，百步就是同级目录。 */
-    const siblingDir = path.resolve(baseDir, '../../baibu');
-    dir = (await exists(path.join(siblingDir, VOICE_FILE))) ? siblingDir : path.dirname(DEFAULT_TARGET);
+    const located = await locateBaibuDir(baseDir);
+    if (!located) {
+      console.error(`找不到百步地图插件目录（<WestPlay>\\ui\\plugins\\baibu\\${VOICE_FILE}）。`);
+      console.error('如果这台机器没有安装百步地图，就不需要打这个补丁；报站插件可以独立运行。');
+      console.error('百步装在别处时用 --target 指定 ' + VOICE_FILE + ' 的完整路径，或用环境变量 WESTPLAY_DIR 指定 WestPlay 目录。');
+      return 2;
+    }
+    dir = located;
   }
   const version = await readBaibuVersion(dir);
   const stampDir = (await exists(path.join(dir, '.install'))) ? path.join(dir, '.install') : dir;
@@ -822,8 +887,7 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
   if (entries.length === 0) {
     console.error(`找不到目标文件：${path.join(dir, VOICE_FILE)}`);
     if (targetArg < 0) {
-      console.error('如果这台机器没有安装百步地图，就不需要打这个补丁；报站插件可以独立运行。');
-      console.error('百步装在别处时用 --target 指定 westplay-lane-voice.js 的完整路径。');
+      console.error('百步插件目录里没有可打补丁的文件；如果目标在别处，用 --target 指定。');
     }
     return 2;
   }
@@ -862,7 +926,7 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
         console.log(`[dry] 将从备份还原：${entry.file} ← ${entry.backup}`);
         continue;
       }
-      await copyFile(entry.backup, entry.file);
+      await copyAtomic(entry.backup, entry.file);
       try {
         await unlink(entry.stamp);
       } catch {
@@ -938,30 +1002,35 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
     return 0;
   }
 
-  for (const plan of plans) {
-    const { entry } = plan;
-    if (plan.oldMark) {
-      // 旧补丁文件：original 刚从备份还原，备份本身就是这次要保留的原文。
-      console.log(`备份已存在，保留：${entry.backup}`);
-    } else {
-      // 无补丁原文（首次打，或百步升级后打新版）：备份必须与当前原文同步，
-      // 否则百步升级后 --restore 会把旧版本文件写回去。
-      const previous = (await exists(entry.backup)) ? await readFile(entry.backup, 'utf8') : null;
-      if (previous === null) {
-        await copyFile(entry.file, entry.backup);
-        console.log(`原始文件已备份：${entry.backup}`);
-      } else if (previous !== plan.original) {
-        await copyFile(entry.file, entry.backup);
-        console.log(`备份已更新为当前原文：${entry.backup}`);
+  // 写入阶段：每个文件先备份再临时写+重命名；任一文件失败就把本次已写的文件回滚，
+  // 避免四个文件只打了一半（HUD 打了、语音没打，行为不一致）。
+  /** @type {Array<{entry: Entry, original: string, previousStamp: string | null}>} */
+  const written = [];
+  try {
+    for (const plan of plans) {
+      const { entry } = plan;
+      if (plan.oldMark) {
+        // 旧补丁文件：original 刚从备份还原，备份本身就是这次要保留的原文。
+        console.log(`备份已存在，保留：${entry.backup}`);
       } else {
-        console.log(`备份已存在且与原文一致，保留：${entry.backup}`);
+        // 无补丁原文（首次打，或百步升级后打新版）：备份必须与当前原文同步，
+        // 否则百步升级后 --restore 会把旧版本文件写回去。
+        const previous = (await exists(entry.backup)) ? await readFile(entry.backup, 'utf8') : null;
+        if (previous === null) {
+          await copyAtomic(entry.file, entry.backup);
+          console.log(`原始文件已备份：${entry.backup}`);
+        } else if (previous !== plan.original) {
+          await copyAtomic(entry.file, entry.backup);
+          console.log(`备份已更新为当前原文：${entry.backup}`);
+        } else {
+          console.log(`备份已存在且与原文一致，保留：${entry.backup}`);
+        }
       }
-    }
-    await writeFile(entry.file, plan.patched, 'utf8');
-    await mkdir(path.dirname(entry.stamp), { recursive: true });
-    await writeFile(
-      entry.stamp,
-      `${JSON.stringify(
+      const previousStamp = (await exists(entry.stamp)) ? await readFile(entry.stamp, 'utf8') : null;
+      await writeAtomic(entry.file, plan.patched);
+      written.push({ entry, original: plan.original, previousStamp });
+      await mkdir(path.dirname(entry.stamp), { recursive: true });
+      const stampText = `${JSON.stringify(
         {
           protocol: 1,
           mark: entry.spec.mark,
@@ -973,10 +1042,26 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
         },
         null,
         2,
-      )}\n`,
-      'utf8',
-    );
-    console.log(`指纹已记录：${entry.stamp}`);
+      )}\n`;
+      await writeAtomic(entry.stamp, stampText);
+      console.log(`指纹已记录：${entry.stamp}`);
+    }
+  } catch (error) {
+    for (const item of written.reverse()) {
+      try {
+        await writeAtomic(item.entry.file, item.original);
+      } catch {
+        /* 回滚尽力而为：备份 .ca-orig 仍在，可手动还原 */
+      }
+      try {
+        if (item.previousStamp === null) await unlink(item.entry.stamp);
+        else await writeAtomic(item.entry.stamp, item.previousStamp);
+      } catch {
+        /* 指纹文件回滚失败不影响文件原文 */
+      }
+    }
+    console.error(`写入失败，已回滚本次修改的文件：${error instanceof Error ? error.message : String(error)}`);
+    return 1;
   }
   console.log('\n完成。彻底退出 westplay.exe 再重新打开，补丁才会生效。');
   console.log(`回滚：${restoreHint}`);

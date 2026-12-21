@@ -16,8 +16,7 @@
  *   node tools/install.mjs --dry-run        只显示计划，不写任何文件
  */
 
-import { readFile, writeFile, readdir, access, stat, cp, rm, mkdir, mkdtemp } from 'node:fs/promises';
-import { constants as fsConstants } from 'node:fs';
+import { readFile, writeFile, readdir, stat, cp, rm, mkdir, mkdtemp, rename } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
@@ -27,6 +26,7 @@ import os from 'node:os';
 import process from 'node:process';
 import { runPatch, PATCH_MARKS } from './patch-lib.mjs';
 import { buildUninstallScript } from './uninstall-script.mjs';
+import { exists, isDir, looksLikeWestPlay, findInstalledWestPlay } from './locate.mjs';
 
 const ID = 'coachannouncer';
 /** 仓库/压缩包里不属于运行时插件的内容，不复制到实机插件目录。 */
@@ -69,88 +69,6 @@ function argValue(flag) {
   return path.resolve(value);
 }
 
-/** @param {string} file */
-async function exists(file) {
-  try {
-    await access(file, fsConstants.F_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** @param {string} dir */
-async function isDir(dir) {
-  try {
-    return (await stat(dir)).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-/** @param {string} dir */
-async function looksLikeWestPlay(dir) {
-  if (!(await isDir(dir))) return false;
-  if (!(await exists(path.join(dir, 'ui')))) return false;
-  return (await exists(path.join(dir, 'westplay.exe'))) || (await exists(path.join(dir, 'westplay.dll')));
-}
-
-/**
- * 从注册表读安装目录（NSIS 安装器写在 HKCU\Software\WestPlay CN Vision\WestPlay 的默认值）。
- * 读不到或被拦截返回 null，不影响后面的常见路径扫描。
- */
-function registryDir() {
-  if (process.platform !== 'win32') return null;
-  try {
-    const res = spawnSync('reg', ['query', 'HKCU\\Software\\WestPlay CN Vision\\WestPlay', '/ve'], {
-      encoding: 'buffer',
-      windowsHide: true,
-    });
-    if (res.error || res.status !== 0 || !res.stdout) return null;
-    let text;
-    try {
-      text = new TextDecoder('gbk').decode(res.stdout);
-    } catch {
-      text = res.stdout.toString('utf8');
-    }
-    for (const line of text.split(/\r?\n/)) {
-      const m = line.match(/REG_SZ\s+(.+?)\s*$/);
-      if (!m) continue;
-      const value = m[1].replace(/^"|"$/g, '').trim();
-      if (value) return value;
-    }
-  } catch {
-    /* 忽略 */
-  }
-  return null;
-}
-
-/** 常见安装位置兜底扫描。 @returns {Promise<string[]>} */
-async function scanCandidates() {
-  const dirs = [];
-  const homedir = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA ?? '';
-  const roots = [];
-  for (let code = 67; code <= 90; code++) roots.push(`${String.fromCharCode(code)}:\\`);
-  const relatives = [
-    'WestPlay',
-    'rj\\WestPlay',
-    'Games\\WestPlay',
-    'Program Files\\WestPlay',
-    'Program Files (x86)\\WestPlay',
-    'SteamLibrary\\steamapps\\common\\WestPlay',
-    'Steam\\steamapps\\common\\WestPlay',
-    'Program Files\\Steam\\steamapps\\common\\WestPlay',
-  ];
-  for (const root of roots) {
-    for (const rel of relatives) dirs.push(path.join(root, rel));
-  }
-  dirs.push(path.join(localAppData, 'Programs', 'WestPlay'));
-  dirs.push(path.join(localAppData, 'WestPlay'));
-  dirs.push(path.join(homedir, 'WestPlay'));
-  return dirs;
-}
-
 /**
  * 找到插件根目录（ui/plugins）。
  * @returns {Promise<{ root: string | null, pluginsRoot: string, origin: string }>}
@@ -183,31 +101,29 @@ async function locate() {
       return { root: path.resolve(pluginsRoot, '..', '..'), pluginsRoot, origin: '插件当前位置' };
     }
   }
-  const fromReg = registryDir();
-  if (fromReg) {
-    const resolved = path.resolve(fromReg);
-    if (await looksLikeWestPlay(resolved)) {
-      return { root: resolved, pluginsRoot: path.join(resolved, 'ui', 'plugins'), origin: '注册表' };
-    }
-  }
-  for (const candidate of await scanCandidates()) {
-    if (await looksLikeWestPlay(candidate)) {
-      return { root: candidate, pluginsRoot: path.join(candidate, 'ui', 'plugins'), origin: '常见路径扫描' };
-    }
+  const found = await findInstalledWestPlay({ env: false });
+  if (found) {
+    return { root: found.root, pluginsRoot: path.join(found.root, 'ui', 'plugins'), origin: found.origin };
   }
   throw new InstallError(
     '没有自动找到 WestPlay 安装目录。\n' +
       '  请先安装 WestPlay CN Vision（https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest），\n' +
       '  或用 --dir 指定已安装的 WestPlay 目录，例如：\n' +
-      '    install.cmd --dir "D:\\rj\\WestPlay"',
+      '    install.cmd --dir "D:\\WestPlay"',
   );
 }
 
-/** 复制运行时文件（排除仓库里的开发目录）；覆盖安装时先清掉旧目录，避免残留旧文件。 */
+/**
+ * 复制运行时文件（排除仓库里的开发目录）；覆盖安装时先复制到同级暂存目录再整体替换，
+ * 中途失败（文件被占用、磁盘满）时旧插件目录保持原样，不会留下半个插件。
+ */
 async function copyPlugin(targetDir) {
-  await mkdir(path.dirname(targetDir), { recursive: true });
-  await rm(targetDir, { recursive: true, force: true });
-  await cp(SRC_DIR, targetDir, {
+  const parent = path.dirname(targetDir);
+  const name = path.basename(targetDir);
+  await mkdir(parent, { recursive: true });
+  const staging = path.join(parent, `.${name}.new-${randomBytes(4).toString('hex')}`);
+  const retired = path.join(parent, `.${name}.old-${randomBytes(4).toString('hex')}`);
+  await cp(SRC_DIR, staging, {
     recursive: true,
     filter: (source) => {
       const rel = path.relative(SRC_DIR, source);
@@ -216,6 +132,36 @@ async function copyPlugin(targetDir) {
       return !EXCLUDE_TOP.has(top);
     },
   });
+  const hadOld = await isDir(targetDir);
+  try {
+    if (hadOld) await rename(targetDir, retired);
+    try {
+      await rename(staging, targetDir);
+    } catch (error) {
+      if (hadOld) {
+        try {
+          await rename(retired, targetDir);
+        } catch {
+          /* 回滚失败保留 retired 目录，至少不丢旧插件 */
+        }
+      }
+      throw error;
+    }
+  } catch (error) {
+    try {
+      await rm(staging, { recursive: true, force: true });
+    } catch {
+      /* 暂存目录清不掉不影响结果 */
+    }
+    throw error;
+  }
+  if (hadOld) {
+    try {
+      await rm(retired, { recursive: true, force: true });
+    } catch {
+      /* 旧目录删不掉只是留一点垃圾 */
+    }
+  }
 }
 
 /** 读取并校验 plugins.json，算出登记计划（不写文件）。 */

@@ -2,11 +2,9 @@
 /**
  * 声音出口。所有播报、试听、提示音都从这里走，方便统一音量和打断。
  *
- * 一趟播报 = 若干片段顺序播放：
- *   audio/parts/<kind>.before.ogg + audio/stations/<slug>.ogg + audio/parts/<kind>.after.ogg
- * 缺哪个文件就跳过哪个（HEAD 探活并缓存），不会"缺一个整条哑"。
- *
- * 精简版（brief）只播站名：被百步拖住 3 秒以上时用它，把占麦时间从 4~5 秒压到 1.5 秒。
+ * 一趟播报 = 若干片段顺序播放，按 form 分三种形态：
+ *   full 前句 + 站名 + 后句 / core 前句 + 站名 / name 只站名（由状态机按剩余时间与百步预测决定）。
+ * 缺哪个片段文件就跳过哪个（HEAD 探活并缓存），不会"缺一个整条哑"。
  *
  * 不接 AudioContext：WebView2 里把 <audio> 接进 createMediaElementSource 会静音。
  * 音源比宿主音乐低一点，并短暂 duck 宿主的音乐，避免盖住导航。

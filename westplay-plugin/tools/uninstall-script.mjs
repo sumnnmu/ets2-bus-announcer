@@ -3,12 +3,18 @@
  * 生成卸载脚本（写入 %LOCALAPPDATA%\CoachAnnouncer\Uninstall.ps1）。
  *
  * Windows「设置 → 应用 → 安装的应用」里的卸载项指向这份脚本；它与安装器逻辑保持一致：
- *   1. 还原百步地图语音协作补丁（带指纹校验，避免还原旧备份导致百步降级）
+ *   1. 还原百步地图全部补丁（语音协作 + 真实公里数 HUD / 液晶仪表 / 车道视图，逐文件校验指纹，
+ *      避免还原旧备份导致百步降级）
  *   2. 从 plugins.json 移除 coachannouncer 登记
  *   3. 删除插件目录并清理自己的卸载项与临时脚本目录
  *
+ * 被还原的文件清单、补丁标记与指纹文件名来自 patch-lib.mjs 的 PATCH_FILES（单一来源），
+ * 百步以后再加被补丁的文件，只要更新 PATCH_FILES 就会自动进入卸载还原。
+ *
  * 脚本用 UTF-8 BOM 写出，Windows PowerShell 5.1 才能正确解析中文提示。
  */
+
+import { PATCH_FILES } from './patch-lib.mjs';
 
 /**
  * @param {{ pluginDir: string, version: string, id?: string }} options
@@ -16,6 +22,10 @@
 export function buildUninstallScript({ pluginDir, version, id = 'coachannouncer' }) {
   /** @param {string} value */
   const quote = (value) => String(value).replace(/'/g, "''");
+  const table = PATCH_FILES.map((spec) => {
+    const marks = [spec.mark, ...spec.oldMarks].map((mark) => `'${quote(mark)}'`).join(', ');
+    return `    @{ File = '${quote(spec.file)}'; Marks = @(${marks}); Stamp = '${quote(spec.stampName)}' }`;
+  }).join(',\n');
   return `\uFEFF# 「客运报站」卸载脚本 —— 由安装器生成，供 Windows「已安装的应用」调用。
 $ErrorActionPreference = 'Stop'
 $PluginDir = '${quote(pluginDir)}'
@@ -28,41 +38,52 @@ function Write-Step([string]$Text) {
 }
 
 function Restore-BaibuPatch {
-  $target = Join-Path $PluginsRoot 'baibu\\westplay-lane-voice.js'
-  $backup = "$target.ca-orig"
-  if (-not (Test-Path -LiteralPath $target) -or -not (Test-Path -LiteralPath $backup)) { return }
-  $text = [System.IO.File]::ReadAllText($target)
-  $marked = $false
-  foreach ($mark in @('ca-voice-lock v5', 'ca-voice-lock v4', 'ca-voice-lock v3', 'ca-voice-lock v2', 'ca-voice-lock v1')) {
-    if ($text.Contains($mark)) { $marked = $true; break }
-  }
-  if (-not $marked) { return }
-  $baibuDir = Split-Path -Parent $target
+  $baibuDir = Join-Path $PluginsRoot 'baibu'
+  if (-not (Test-Path -LiteralPath $baibuDir)) { return }
   $installDir = Join-Path $baibuDir '.install'
-  $stamp = if (Test-Path -LiteralPath $installDir) { Join-Path $installDir 'voice-bus-patch.json' } else { Join-Path $baibuDir 'voice-bus-patch.json' }
-  if (Test-Path -LiteralPath $stamp) {
-    try {
-      $recorded = ([System.IO.File]::ReadAllText($stamp) | ConvertFrom-Json)
-      if ($recorded.before) {
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try {
-          $hex = ([BitConverter]::ToString($sha.ComputeHash([System.IO.File]::ReadAllBytes($backup))) -replace '-', '').ToLowerInvariant()
-        } finally {
-          $sha.Dispose()
-        }
-        if ($hex -ne [string]$recorded.before) {
-          Write-Step '百步地图备份指纹不一致，跳过还原（保留备份文件）'
-          return
-        }
-      }
-    } catch {
-      Write-Step "读取补丁指纹失败，跳过还原：$($_.Exception.Message)"
-      return
+  # 与 tools/patch-lib.mjs 的 PATCH_FILES 一一对应：被补丁改过的每个文件各自的标记与指纹文件。
+  $patched = @(
+${table}
+  )
+  foreach ($item in $patched) {
+    $target = Join-Path $baibuDir $item.File
+    $backup = "$($target).ca-orig"
+    if (-not (Test-Path -LiteralPath $target)) { continue }
+    $text = [System.IO.File]::ReadAllText($target)
+    $marked = $false
+    foreach ($mark in $item.Marks) {
+      if ($text.Contains($mark)) { $marked = $true; break }
     }
+    if (-not $marked) { continue }
+    if (-not (Test-Path -LiteralPath $backup)) {
+      Write-Step "缺少备份，跳过还原：$($item.File)"
+      continue
+    }
+    $stamp = if (Test-Path -LiteralPath $installDir) { Join-Path $installDir $item.Stamp } else { Join-Path $baibuDir $item.Stamp }
+    if (Test-Path -LiteralPath $stamp) {
+      try {
+        $recorded = ([System.IO.File]::ReadAllText($stamp) | ConvertFrom-Json)
+        if ($recorded.before) {
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          try {
+            $hex = ([BitConverter]::ToString($sha.ComputeHash([System.IO.File]::ReadAllBytes($backup))) -replace '-', '').ToLowerInvariant()
+          } finally {
+            $sha.Dispose()
+          }
+          if ($hex -ne [string]$recorded.before) {
+            Write-Step "备份指纹不一致，跳过还原（保留备份文件）：$($item.File)"
+            continue
+          }
+        }
+      } catch {
+        Write-Step "读取补丁指纹失败，跳过还原：$($item.File)（$($_.Exception.Message)）"
+        continue
+      }
+    }
+    Copy-Item -LiteralPath $backup -Destination $target -Force
+    if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue }
+    Write-Step "已还原百步地图补丁：$($item.File)"
   }
-  Copy-Item -LiteralPath $backup -Destination $target -Force
-  if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue }
-  Write-Step '已还原百步地图语音协作补丁'
 }
 
 function Remove-PluginRegistration {
