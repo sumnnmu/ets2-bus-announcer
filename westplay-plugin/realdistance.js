@@ -7,8 +7,10 @@
  *   1. 优先：宿主地图画出的路线折线 `routeShown`（span 点集的原始米数，天然按区域）。
  *      车当前位置沿折线 `locate`，下一站节点沿折线 `alongOf`，两者差值 = 真实剩余米数。
  *   2. 拿不到折线时：行驶中实测的比例（导航剩余米数的减少量 ÷ 车实际移动的几何米数）。
- *   3. 还没有实测比例：地图数据的 `scale`（地图页开过时）；地图页还没开过但宿主持有 `api.map`
- *      时先用默认比例 19（与百步同一口径），避免"要打开百步/地图页后才是真实米数"。
+ *      实测比例按粗粒度区域（COORD_CELL）存进宿主 storage，下次在同一区域冷启动直接沿用
+ *      （英国 15、城市 3 这类非默认区域不用再等行驶约 40 m 才准）；一有本路线的新实测就立刻替换。
+ *   3. 还没有实测比例：地图数据的 `scale`（地图页开过时）→ 区域记忆 → 默认比例 19
+ *      （宿主持有 api.map 但地图页没开过时，与百步同一口径）。
  *   4. 宿主完全没有地图（连 `api.map` 都没有）：保留宿主原始 `distances`（旧行为），不做猜测。
  *
  * 只影响距离/剩余时间/到站阈值；站表、站名、班次、去重逻辑都不动。
@@ -21,6 +23,10 @@ const CELL = 250;
 const MOVE_SAMPLE_M = 40;
 const LOCATE_LIMIT_M = 25;
 const ALONG_LIMIT_M = 40;
+/** 区域记忆的粗粒度网格（游戏坐标 ≈ 真实米，100 km 一格）与最多保留的区域数。 */
+const COORD_CELL = 100000;
+const MAX_SAVED_CELLS = 24;
+const SAVED_KEY = 'realScale';
 
 /** @param {unknown} value */
 function finite(value) {
@@ -175,12 +181,14 @@ function pointOf(position) {
  *   getMap?: () => any,
  *   hasMap?: () => boolean,
  *   log?: (message: string) => void,
+ *   storage?: {get?: (key: string, fallback?: any) => any, set?: (key: string, value: any) => void},
  * }} [options]
  */
 export function createRealDistance(options = {}) {
   const getMap = options.getMap ?? (() => null);
   const hasMap = options.hasMap ?? (() => false);
   const log = options.log ?? (() => {});
+  const storage = options.storage;
 
   /** @type {{length: number, locate: (x: number, z: number, limit?: number) => number | null, alongOf: (x: number, z: number, limit?: number) => number | null} | null} */
   let track = null;
@@ -193,6 +201,55 @@ export function createRealDistance(options = {}) {
   let scaleFrom = null;
   let scaleRoute = '';
   let lastSource = 'game';
+  /** 最近一次读到的车坐标：查区域记忆比例用。 */
+  let lastX = /** @type {number | null} */ (null);
+  let lastZ = /** @type {number | null} */ (null);
+  /** 区域记忆：粗粒度坐标格 → 上次在该区域实测到的比例（按最近使用排序）。 */
+  /** @type {Record<string, number>} */
+  const savedCells = {};
+  let savedLoaded = false;
+  let savedLogged = '';
+  /** 当前比例来自区域记忆、还没被本路线的实测替换：第一个新样本直接换掉，不与记忆值做 EMA。 */
+  let fromSaved = false;
+
+  /** @param {number} x @param {number} z */
+  const cellOf = (x, z) => `${Math.round(x / COORD_CELL)}:${Math.round(z / COORD_CELL)}`;
+
+  function loadSaved() {
+    if (savedLoaded) return;
+    savedLoaded = true;
+    try {
+      const raw = storage?.get?.(SAVED_KEY, null);
+      const cells = raw && typeof raw === 'object' ? /** @type {any} */ (raw).cells : null;
+      if (!cells || typeof cells !== 'object') return;
+      for (const [key, value] of Object.entries(cells)) {
+        const n = Number(value);
+        if (Number.isFinite(n) && n > SCALE_MIN && n < SCALE_MAX) savedCells[key] = n;
+      }
+    } catch {
+      /* 缓存坏了就当没有区域记忆 */
+    }
+  }
+
+  /** @param {string} key @param {number} value */
+  function saveCell(key, value) {
+    if (!storage) return;
+    const rounded = Math.round(value * 100) / 100;
+    const previous = savedCells[key];
+    if (previous !== undefined && Math.abs(previous - rounded) < 0.05) return;
+    delete savedCells[key];
+    savedCells[key] = rounded;
+    const keys = Object.keys(savedCells);
+    while (keys.length > MAX_SAVED_CELLS) {
+      const oldest = keys.shift();
+      if (oldest !== undefined) delete savedCells[oldest];
+    }
+    try {
+      storage.set?.(SAVED_KEY, { v: 1, cells: { ...savedCells } });
+    } catch {
+      /* 存不下只是下次重新测 */
+    }
+  }
 
   /** 读地图状态；宿主没有 map 或读失败都返回 null。 */
   function mapNow() {
@@ -237,6 +294,10 @@ export function createRealDistance(options = {}) {
     const nav = finite(telemetry?.navigationDistance);
     const tx = finite(telemetry?.x);
     const tz = finite(telemetry?.z);
+    if (tx !== null && tz !== null) {
+      lastX = tx;
+      lastZ = tz;
+    }
     if (route && nav !== null && nav > 0 && telemetry?.paused !== true && tx !== null && tz !== null) {
       if (!scaleFrom) {
         scaleFrom = { x: tx, z: tz, nav };
@@ -244,7 +305,16 @@ export function createRealDistance(options = {}) {
         const moved = Math.hypot(tx - scaleFrom.x, tz - scaleFrom.z);
         if (moved >= MOVE_SAMPLE_M) {
           const ratio = (scaleFrom.nav - nav) / moved;
-          if (ratio > 0.8 && ratio < SCALE_MAX) scale = scale ? scale * 0.7 + ratio * 0.3 : ratio;
+          if (ratio > 0.8 && ratio < SCALE_MAX) {
+            if (fromSaved) {
+              // 区域记忆只是冷启动的猜测，第一个本路线实测样本直接替换它。
+              scale = ratio;
+              fromSaved = false;
+            } else {
+              scale = scale ? scale * 0.7 + ratio * 0.3 : ratio;
+            }
+            saveCell(cellOf(tx, tz), scale);
+          }
           scaleFrom = { x: tx, z: tz, nav };
         }
       }
@@ -254,7 +324,7 @@ export function createRealDistance(options = {}) {
   }
 
   /**
-   * 回退比例：实测 → 地图清单 scale → 默认 19（仅当宿主持有 api.map；地图页没开过也先用它）→ null。
+   * 回退比例：实测 → 地图清单 scale → 区域记忆（同格上次实测）→ 默认 19（仅当宿主持有 api.map）→ null。
    */
   function scaleInfo() {
     if (Number.isFinite(scale) && scale > SCALE_MIN && scale < SCALE_MAX) {
@@ -263,6 +333,19 @@ export function createRealDistance(options = {}) {
     const map = mapNow();
     const mapScale = finite(Number(map?.data?.scale));
     if (mapScale !== null && mapScale > SCALE_MIN) return { value: mapScale, source: 'map' };
+    if (lastX !== null && lastZ !== null) {
+      loadSaved();
+      const cell = cellOf(lastX, lastZ);
+      const saved = savedCells[cell];
+      if (Number.isFinite(saved) && saved > SCALE_MIN && saved < SCALE_MAX) {
+        fromSaved = true;
+        if (savedLogged !== cell) {
+          savedLogged = cell;
+          log(`真实公里 区域记忆比例 ${saved}（区域 ${cell}）`);
+        }
+        return { value: saved, source: 'saved' };
+      }
+    }
     let available = !!map;
     if (!available) {
       try {

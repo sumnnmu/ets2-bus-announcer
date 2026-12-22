@@ -33,6 +33,9 @@ export function sequenceFor(kind, slug, options = {}) {
   return parts;
 }
 
+/** 自定义语音包目录（相对插件目录）：放同名 ogg 即可覆盖内置片段。 */
+const CUSTOM_PREFIX = 'custom/';
+
 /**
  * @param {ReturnType<import('./adapter.js').adapt>} api
  * @param {{
@@ -65,6 +68,8 @@ export function createAudio(api, options = {}) {
   let duckReleaseSeq = 0;
   /** @type {Map<string, Promise<boolean>>} */
   const exists = new Map();
+  /** 已经提示过"用了自定义片段"的路径：同一条只记一次日志。 */
+  const customLogged = new Set();
 
   /** 取消尚未执行的延迟释放，并让旧代号作废。 */
   function cancelRelease() {
@@ -120,8 +125,20 @@ export function createAudio(api, options = {}) {
       /** @type {string[]} */
       const usable = [];
       for (const path of paths) {
-        if (await has(path)) usable.push(path);
-        else log(`片段缺失：${path}`);
+        // 自定义语音包优先：插件目录下 custom/<原路径> 存在就用它，否则用内置片段。
+        // custom/ 目录覆盖升级时会由安装器保留，用户放进去的 ogg 不会丢。
+        const custom = `${CUSTOM_PREFIX}${path}`;
+        if (await has(custom)) {
+          if (!customLogged.has(path)) {
+            customLogged.add(path);
+            log(`自定义片段：${custom}`);
+          }
+          usable.push(custom);
+        } else if (await has(path)) {
+          usable.push(path);
+        } else {
+          log(`片段缺失：${path}`);
+        }
       }
       if (usable.length === 0) return false;
       if (mine !== token) return false;

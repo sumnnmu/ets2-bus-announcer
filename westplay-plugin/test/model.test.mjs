@@ -572,18 +572,45 @@ now += 1000;
 waiter6.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 20 });
 assert.equal(arrive.length, 1, '同一站到站只播一次');
 
-// 暂停：不播，并通知停声
+// 游戏暂停（Esc 菜单、公交站面板点「下车乘客」时游戏会短暂暂停）：不发起新播报，
+// 但正在播的那条必须照常播完，不能被拦腰切断（到站播报正好撞上这个时机）。
 let silenced = 0;
+const pausedLogs = [];
+const silentQueue = [];
 const silent = createAnnouncer({
-  speak: () => {},
+  speak: (kind) => {
+    silentQueue.push(kind);
+  },
   onSilence: () => {
     silenced += 1;
   },
   now: () => now,
+  log: (message) => pausedLogs.push(message),
 });
 silent.tick(trip);
+assert.deepEqual(silentQueue, ['next'], '正常起播');
+now += 200;
 silent.tick({ ...trip, paused: true });
-assert.ok(silenced >= 1, '暂停应停掉当前声音');
+assert.equal(silenced, 0, '游戏暂停不打断正在播的片段');
+assert.ok(
+  pausedLogs.some((line) => line.includes('游戏暂停')),
+  '日志要写明暂停不发起新播报',
+);
+assert.ok(
+  !pausedLogs.some((line) => line.includes('静音 ·')),
+  '游戏暂停不是硬静音',
+);
+// 暂停期间不发新播报
+now += 1500;
+silent.tick({ ...trip, metres: 500, paused: true });
+assert.deepEqual(silentQueue, ['next'], '暂停期间不发起新播报');
+// 恢复后照常按余量播报
+now += 3000;
+silent.tick({ ...trip, metres: 500 });
+assert.deepEqual(silentQueue, ['next', 'approaching'], '恢复后照常播报');
+// 游戏画面不在前台（shown=false）：仍然立刻静音并停声
+silent.tick({ ...trip, metres: 500, shown: false });
+assert.equal(silenced, 1, '不在游戏中仍应停掉当前声音');
 
 // ---------- 到站尾段：整段说或整段跳过（不中途切） ----------
 
@@ -1345,6 +1372,166 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   assert.ok(Math.abs(track.locate(50, 0) - 50) < 1e-6);
   assert.equal(track.alongOf(100, 0), 100);
   assert.equal(track.locate(50, 500), null, '偏离路线太远返回 null');
+}
+
+// ---------- 区域记忆：实测比例按区域持久化，冷启动直接沿用（英国 15 / 城市 3 不等 40 m） ----------
+{
+  /** @type {Map<string, any>} */
+  const cells = new Map();
+  const storage = {
+    get: (key, fallback) => (cells.has(key) ? cells.get(key) : fallback),
+    set: (key, value) => cells.set(key, value),
+  };
+  const drive = (x, nav) => {
+    const s = makeState();
+    s.telemetry = { ...s.telemetry, x, z: 0, navigationDistance: nav };
+    return s;
+  };
+  // 第一次：在英国区域（比例 15）实测 —— 移动 100 m、导航剩 3800 → 2300 → 比例 15
+  const first = createRealDistance({ getMap: () => null, hasMap: () => true, storage });
+  readTrip(drive(0, 3800), first);
+  const measured = readTrip(drive(100, 2300), first);
+  assert.equal(measured.metresSource, 'scale', '开动后用实测比例');
+  assert.equal(first.scale(), 15, '实测比例应为 15');
+  assert.ok(cells.has('realScale'), '实测比例应写入 storage');
+  const saved = cells.get('realScale').cells;
+  const savedKeys = Object.keys(saved);
+  assert.equal(savedKeys.length, 1, '只有一个区域格');
+  assert.equal(saved[savedKeys[0]], 15, '区域记忆存的应是实测比例');
+
+  // 冷启动（同一区域、地图页未开过、本路线还没实测）：直接用区域记忆，而不是默认 19
+  const cold = createRealDistance({ getMap: () => null, hasMap: () => true, storage });
+  const coldTrip = readTrip(drive(0, 3800), cold);
+  assert.equal(coldTrip.metresSource, 'saved', '冷启动应走区域记忆比例');
+  assert.equal(Math.round(coldTrip.metres), Math.round(3800 / 15), '3800 ÷ 15，而不是 ÷ 19');
+  // 本路线第一个新实测样本直接替换记忆值（不与记忆值做 EMA）：移动 100 m、导航剩 2600 → 12
+  const refreshed = readTrip(drive(100, 2600), cold);
+  assert.equal(refreshed.metresSource, 'scale');
+  assert.equal(cold.scale(), 12, '第一个实测样本应直接替换区域记忆，不与记忆值做 EMA');
+  assert.equal(Object.values(cells.get('realScale').cells).at(-1), 12, '区域记忆应刷新为新实测值');
+
+  // 地图清单 scale 比区域记忆更可信：地图页开过时优先用它
+  const withMap = readTrip(drive(0, 3800), createRealDistance({ getMap: () => ({ data: { scale: 3 } }), storage }));
+  assert.equal(withMap.metresSource, 'map', '地图清单 scale 优先于区域记忆');
+  assert.equal(Math.round(withMap.metres), Math.round(3800 / 3));
+
+  // 别的区域（另一格）没有记忆：仍按默认 19
+  const elsewhere = { ...drive(0, 3800), telemetry: { ...drive(0, 3800).telemetry, x: 900000, z: 900000 } };
+  const farTrip = readTrip(elsewhere, createRealDistance({ getMap: () => null, hasMap: () => true, storage }));
+  assert.equal(farTrip.metresSource, 'default', '没有记忆的区域走默认比例');
+  assert.equal(Math.round(farTrip.metres), 200, '3800 ÷ 19');
+
+  // storage 读写抛错时不能影响距离计算
+  const broken = {
+    get: () => {
+      throw new Error('boom');
+    },
+    set: () => {
+      throw new Error('boom');
+    },
+  };
+  const safe = createRealDistance({ getMap: () => null, hasMap: () => true, storage: broken });
+  assert.equal(readTrip(drive(0, 3800), safe).metresSource, 'default', 'storage 坏了退回默认比例');
+  readTrip(drive(100, 2300), safe);
+  assert.equal(safe.scale(), 15, 'storage 坏了仍能实测');
+}
+
+// ---------- 分类播报开关：关掉的那类不自动播，其余照常 ----------
+{
+  let t = 50_000;
+  const played = [];
+  const ka = createAnnouncer({
+    speak: (kind) => played.push(kind),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => t,
+    kinds: { next: false },
+  });
+  ka.tick(trip);
+  assert.equal(played.length, 0, '关掉 next 时不播下一站');
+  t += 2000;
+  ka.tick({ ...trip, metres: 500 });
+  assert.deepEqual(played, ['approaching'], '同一站进入提前量仍照常播 approaching');
+  t += 2000;
+  ka.tick({ ...trip, metres: 20, stopNode: 3, stopIndex: 1, isLast: true });
+  assert.equal(played.at(-1), 'finish', '未关掉的到站类型不受影响');
+
+  // 关掉 approaching：next 照常，进入提前量不播；重新打开开关也不补播已错过的
+  let t2 = 60_000;
+  const played2 = [];
+  const kb = createAnnouncer({
+    speak: (kind) => played2.push(kind),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => t2,
+    kinds: { approaching: false },
+  });
+  kb.tick(trip);
+  assert.deepEqual(played2, ['next'], '关掉 approaching 时 next 照常播');
+  t2 += 2000;
+  kb.tick({ ...trip, metres: 500 });
+  assert.equal(played2.length, 1, '关掉 approaching 时进入提前量不播');
+  kb.setKinds({});
+  assert.equal(kb.view && kb.view.last, 'next', '重新打开开关前没有别的播报');
+  t2 += 2000;
+  kb.tick({ ...trip, metres: 450 });
+  assert.equal(played2.at(-1), 'approaching', '重新打开后，进入提前量会恢复播报');
+}
+
+// ---------- 多站班次采样：diag 记录 stages / coachStops / coachAnchors 原始字段 ----------
+{
+  const logs = [];
+  const multiState = {
+    telemetry: { paused: false },
+    gameShown: true,
+    route: {
+      id: 'r-multi',
+      nodes: [
+        { position: [0, 0] },
+        { position: [100, 0] },
+        { position: [200, 0] },
+        { position: [300, 0] },
+      ],
+      distances: [300, 200, 100, 0],
+      coachStops: [1, 2, 3],
+      coachAnchors: [[1, { position: [100, 0], span: null }]],
+    },
+    routeNext: 0,
+    coach: { currentStage: 0, stageCount: 3, coachStops: [1, 2, 3] },
+    schedule: {
+      stages: [
+        { source: 'bus_stop.city.a', sourceName: 'A', target: 'bus_stop.city.b', targetName: 'B' },
+        { source: 'bus_stop.city.b', sourceName: 'B', target: 'bus_stop.city.c', targetName: 'C' },
+        { source: 'bus_stop.city.c', sourceName: 'C', target: 'bus_stop.city.d', targetName: 'D' },
+      ],
+    },
+  };
+  const multiDiag = createTripDiag({ log: (line) => logs.push(line), mapCurrent: () => null, verbose: true });
+  multiDiag(multiState, readTrip(multiState));
+  assert.ok(
+    logs.some(
+      (line) => line.includes('多站采样') && line.includes('stage=1/3') && line.includes('bus_stop.city.c') && line.includes('"targetName":"C"'),
+    ),
+    '多站班次应记录 schedule.stages 原始值',
+  );
+  assert.ok(
+    logs.some(
+      (line) =>
+        line.includes('多站采样') &&
+        line.includes('route.coachStops=[1,2,3]') &&
+        line.includes('coach.coachStops=[1,2,3]') &&
+        line.includes('route.coachAnchors=[[1,{"position":[100,0],"span":null}]]'),
+    ),
+    '多站班次应记录 coachStops 与 coachAnchors 原始值',
+  );
+
+  // 单站直达单不打多站采样，避免正常日志刷屏
+  const singleLogs = [];
+  const singleDiag = createTripDiag({ log: (line) => singleLogs.push(line), mapCurrent: () => null, verbose: true });
+  const singleStop = makeState({
+    route: { ...makeState().route, coachStops: [3] },
+    coach: { currentStage: 0, stageCount: 1, coachStops: [3] },
+  });
+  singleDiag(singleStop, readTrip(singleStop));
+  assert.ok(!singleLogs.some((line) => line.includes('多站采样')), '单站班次不打多站采样');
 }
 
 // ---------- 换段竞态：终点站不能提前播（实机 12-17 12:01:16） ----------

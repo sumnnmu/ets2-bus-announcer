@@ -46,6 +46,19 @@ const LANES_MARK = 'ca-real-dist-lanes v1';
 /** 安装器/界面用来判断百步补丁是否已完整打上（语音 + 真实公里数 HUD + 液晶仪表 + 车道视图变道距离）。 */
 export const PATCH_MARKS = Object.freeze({ voice: MARK, hud: HUD_MARK, cluster: CLUSTER_MARK, lanes: LANES_MARK });
 
+/**
+ * 锚点快照针对过的百步版本：test/patch.test.mjs 里的源码片段样本按这些版本保存，
+ * 百步升级后先在测试里补一份新版本样本，锚点失效时测试能先发现。
+ * 补丁遇到不在列表里的版本仍会尝试，只在输出里提示"未经快照测试"。
+ */
+export const TESTED_BAIBU_VERSIONS = Object.freeze(['2.1.7']);
+
+/** @param {string | null} version */
+function versionNote(version) {
+  if (!version || TESTED_BAIBU_VERSIONS.includes(version)) return '';
+  return `（未经锚点快照测试；已测版本：${TESTED_BAIBU_VERSIONS.join('、')}）`;
+}
+
 /** @param {string} text */
 const sha256 = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -950,14 +963,42 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
   const skipped = [];
   for (const entry of entries) {
     const onDisk = await readFile(entry.file, 'utf8');
-    if (onDisk.includes(entry.spec.mark)) {
+    const currentMarked = onDisk.includes(entry.spec.mark);
+    // 指纹记录了上次打补丁时的百步版本：版本变了说明补丁可能打在旧版文件上，
+    // 与旧标记升级同一路径——先从 .ca-orig 还原官方原文再重打（备份必须与指纹一致）。
+    let recorded = null;
+    if (currentMarked) {
+      try {
+        if (await exists(entry.stamp)) recorded = JSON.parse(await readFile(entry.stamp, 'utf8'));
+      } catch {
+        recorded = null;
+      }
+    }
+    const stampedVersion = recorded && typeof recorded.baibuVersion === 'string' ? recorded.baibuVersion : '';
+    const versionChanged = currentMarked && !!stampedVersion && !!version && stampedVersion !== version;
+    if (currentMarked && !versionChanged) {
       skipped.push(entry);
       continue;
     }
-    // 旧版补丁：锚点仍在，直接打会重复插入一段。用 .ca-orig 还原到官方原文后重打。
+    // 旧版补丁（或百步版本变化后仍带旧标记）：锚点仍在，直接打会重复插入一段。用 .ca-orig 还原到官方原文后重打。
     let original = onDisk;
-    const oldMark = entry.spec.oldMarks.find((mark) => onDisk.includes(mark));
-    if (oldMark) {
+    const oldMark = versionChanged ? entry.spec.mark : entry.spec.oldMarks.find((mark) => onDisk.includes(mark));
+    if (versionChanged) {
+      if (!(await exists(entry.backup))) {
+        console.error(`检测到百步版本变化（指纹 ${stampedVersion} → 当前 ${version}），但没有备份可以还原：${entry.backup}`);
+        console.error('请用百步安装器重装该插件，或手工删除文件里的旧补丁段。');
+        return 4;
+      }
+      const backupText = await readFile(entry.backup, 'utf8');
+      if (typeof recorded.before === 'string' && sha256(backupText) !== recorded.before) {
+        console.error('备份与补丁指纹不一致（备份可能来自旧版本百步），拒绝还原以免降级。');
+        console.error(`  备份：${entry.backup}`);
+        console.error(`  指纹：${entry.stamp}`);
+        return 4;
+      }
+      original = backupText;
+      console.log(`检测到百步版本变化（指纹 ${stampedVersion} → 当前 ${version}），先从备份还原再打新版`);
+    } else if (oldMark) {
       if (!(await exists(entry.backup))) {
         console.error(`检测到旧补丁（${oldMark}），但没有备份可以还原：${entry.backup}`);
         console.error('请用百步安装器重装该插件，或手工删除文件里的旧补丁段。');
@@ -982,20 +1023,20 @@ export async function runPatch(argv = process.argv.slice(2), options = {}) {
     for (const entry of skipped) {
       console.log(`已打过（${entry.spec.mark}），跳过。目标：${entry.file}`);
     }
-    console.log(`百步版本：${version ?? '未知'}`);
+    console.log(`百步版本：${version ?? '未知'}${versionNote(version)}`);
     return 0;
   }
 
   for (const plan of plans) {
     console.log(`${dry ? '[dry] 将修改' : '将修改'}：${plan.entry.file}`);
-    console.log(`  百步版本：${version ?? '未知'}`);
+    console.log(`  百步版本：${version ?? '未知'}${versionNote(version)}`);
     console.log(plan.report.join('\n'));
     console.log(`  SHA-256 ${sha256(plan.original).slice(0, 16)} → ${sha256(plan.patched).slice(0, 16)}`);
   }
   for (const entry of skipped) {
     console.log(`已打过（${entry.spec.mark}），跳过。目标：${entry.file}`);
   }
-  console.log(`百步版本：${version ?? '未知'}`);
+  console.log(`百步版本：${version ?? '未知'}${versionNote(version)}`);
 
   if (dry) {
     console.log('\n[dry] 未写入任何文件。');

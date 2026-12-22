@@ -110,11 +110,22 @@ async function exists(file) {
       assert.equal(await exists(path.join(root, 'local', 'CoachAnnouncer', 'Uninstall.ps1')), true, '卸载脚本应写到 LOCALAPPDATA');
     }
 
+    // 自定义语音包目录：覆盖升级必须保留用户放进去的片段（整目录替换不能把它删掉）。
+    assert.equal(await exists(path.join(target, 'custom', 'README.txt')), true, '首次安装应带上 custom/ 说明文件');
+    await mkdir(path.join(target, 'custom', 'audio', 'parts'), { recursive: true });
+    await writeFile(path.join(target, 'custom', 'audio', 'parts', 'next.after.ogg'), 'CUSTOM-AUDIO', 'utf8');
+
     // 模拟旧版本残留文件：覆盖升级后必须消失（旧目录被整体替换而不是合并）。
     await writeFile(path.join(target, 'stale-from-old-version.js'), '// old\n', 'utf8');
     const second = await run(process.execPath, [INSTALL, '--dir', root], { env, cwd: TOOLS });
     assert.match(second.stdout, /已覆盖更新/, '第二次安装应报告覆盖更新');
     assert.equal(await exists(path.join(target, 'stale-from-old-version.js')), false, '覆盖升级后旧文件不得残留');
+    assert.equal(
+      await readFile(path.join(target, 'custom', 'audio', 'parts', 'next.after.ogg'), 'utf8'),
+      'CUSTOM-AUDIO',
+      '覆盖升级必须保留用户自定义语音片段',
+    );
+    assert.equal(await exists(path.join(target, 'custom', 'README.txt')), true, '覆盖升级后 custom/ 说明文件仍在');
     assert.equal(await exists(path.join(target, 'main.js')), true, '覆盖升级后新文件应完整');
     const entries = await readdir(pluginsRoot);
     assert.deepEqual(

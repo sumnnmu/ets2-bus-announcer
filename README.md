@@ -1,6 +1,6 @@
 # 欧卡2客运报站（CoachAnnouncer）
 
-欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.7.5）：
+欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.8.2）：
 不修改游戏文件，在 WestPlay 车机上显示下一站、剩余距离和班次进度，并在合适的时机语音报站；可与百步地图协作，没装百步也能独立运行。
 
 适配基准：**WestPlay CN Vision 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。WestPlay 本体请从 [LucianLuu/WestPlay-CN-Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 下载。
@@ -22,32 +22,34 @@
 ## 功能
 
 - **主屏应用**：下一站、剩余距离（真实公里数）、路线进度、当前速度、本段信息，可调设置和试听
-- **自动播报**：下一站、即将到站、中途到站、终点站；欢迎语可选。按车速决定提前量，到站需停稳才报，过期不补播
-- **与百步地图协作**：共用同一条路线与站表；打了可选补丁后双方通过共享信号互相让路（导航指令优先），百步报路口时报站自动避让；百步导航 HUD 的剩余距离 / 剩余时间也改用真实公里数
+- **自动播报**：下一站、即将到站、中途到站、终点站；欢迎语可选。按车速决定提前量，到站需停稳才报，过期不补播。五类播报可在设置页分别开关
+- **与百步地图协作**：共用同一条路线与站表；打了可选补丁后双方通过共享信号互相让路（导航指令优先），百步报路口时报站自动避让；百步导航 HUD 的剩余距离 / 剩余时间也改用真实公里数。百步升级覆盖补丁后，主屏会提示重跑补丁
 - **独立可用**：没有安装百步地图时不依赖它，站名/路线/语音照常工作
+- **设置页状态卡片**：汇总百步协作状态、距离来源、当前换算比例、最近播报与让路原因，排错不用翻日志
+- **自定义语音包**：插件目录 `custom/audio/` 下放同名 `.ogg` 即可覆盖内置片段，覆盖升级时保留
 - **可回滚**：补丁先备份百步原文件，随时 `--restore` 还原，不改百步既有逻辑
 
 ## 仓库结构
 
 | 路径 | 说明 |
 | --- | --- |
-| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.7.5），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
-| `CoachAnnouncer-Setup-v1.7.5.exe`（Release 包内） | 单文件安装器（Node SEA，内嵌插件文件与图形安装界面；免 Node.js，安装与 `patch` 子命令一体） |
+| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.8.2），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
+| `CoachAnnouncer-Setup-v1.8.2.exe`（Release 包内） | 单文件安装器（Node SEA，内嵌插件文件与图形安装界面；免 Node.js，安装与 `patch` 子命令一体） |
 | `install.cmd` | 脚本版一键安装（需要 Node.js）：定位 WestPlay、复制插件、登记 `plugins.json`、检测到百步时自动打协作补丁 |
-| `patch-baibu.cmd` | 给百步地图打/还原协作补丁（语音协作 + 真实公里数 HUD）；同目录有 `CoachAnnouncer-Setup-v1.7.5.exe` 时自动转交 `CoachAnnouncer-Setup-v1.7.5.exe patch` |
+| `patch-baibu.cmd` | 给百步地图打/还原协作补丁（语音协作 + 真实公里数 HUD）；同目录有 `CoachAnnouncer-Setup-v1.8.2.exe` 时自动转交 `CoachAnnouncer-Setup-v1.8.2.exe patch` |
 | `docs/screenshots/` | README 展示用界面截图（主界面、即将到站、设置面板） |
 | `source/CoachAnnouncer/` | 旧版 0.7.3 游戏内 C++ 插件源码（SPF 框架，存档） |
 | `INSTALL-ZH.txt`、`Uninstall-CoachAnnouncer.cmd` | 旧版 0.7.3 的安装/卸载说明 |
 | `PLAN-*.md` | 插件重构规划与设计记录 |
 
-Release 资产只提供单文件安装器 `CoachAnnouncer-Setup-v1.7.5.exe`：已内嵌当前 WestPlay 插件及其安装/补丁逻辑，不含旧版 C++ 源码；源码可在 GitHub 页面下载 zip / tar.gz。
+Release 资产只提供单文件安装器 `CoachAnnouncer-Setup-v1.8.2.exe`：已内嵌当前 WestPlay 插件及其安装/补丁逻辑，不含旧版 C++ 源码；源码可在 GitHub 页面下载 zip / tar.gz。
 
 ## 安装（WestPlay 插件）
 
-需要：已安装 [WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 3.1.0 或更新版本（车机）、Windows 10/11 x64。使用 `CoachAnnouncer-Setup-v1.7.5.exe` 时不需要 Node.js；从源码目录用 `install.cmd` 安装时需要 [Node.js](https://nodejs.org/)。
+需要：已安装 [WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 3.1.0 或更新版本（车机）、Windows 10/11 x64。使用 `CoachAnnouncer-Setup-v1.8.2.exe` 时不需要 Node.js；从源码目录用 `install.cmd` 安装时需要 [Node.js](https://nodejs.org/)。
 
-1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 **`CoachAnnouncer-Setup-v1.7.5.exe`**（单个 exe，无需解压、无需 zip、无需 Node.js）。
-2. **双击 `CoachAnnouncer-Setup-v1.7.5.exe`**（单文件，已内嵌插件全部运行时文件与安装/补丁逻辑，不需要源码目录、不需要解压、不需要另装 Node.js）。双击后弹出深色车机风格的图形安装界面，卡片里显示 WestPlay 目录与版本、游戏运行状态和百步地图状态（找不到 WestPlay 时点「更改」选择目录），流程用站点线路图展示，点「安装」后自动：
+1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 **`CoachAnnouncer-Setup-v1.8.2.exe`**（单个 exe，无需解压、无需 zip、无需 Node.js）。
+2. **双击 `CoachAnnouncer-Setup-v1.8.2.exe`**（单文件，已内嵌插件全部运行时文件与安装/补丁逻辑，不需要源码目录、不需要解压、不需要另装 Node.js）。双击后弹出深色车机风格的图形安装界面，卡片里显示 WestPlay 目录与版本、游戏运行状态和百步地图状态（找不到 WestPlay 时点「更改」选择目录），流程用站点线路图展示，点「安装」后自动：
    - 定位 WestPlay 安装目录（`--dir` / 环境变量 `WESTPLAY_DIR` / 注册表 / 常见路径）；
    - 把内嵌插件复制到 `<WestPlay 安装目录>\ui\plugins\coachannouncer`（覆盖升级）；
    - 把 `coachannouncer` 登记进 `plugins.json`（幂等，首次改动前备份为 `plugins.json.bak-coach`）；
@@ -57,25 +59,25 @@ Release 资产只提供单文件安装器 `CoachAnnouncer-Setup-v1.7.5.exe`：�
    图形界面上会逐步显示安装进度与结果，失败时给出原因并可重试或返回。命令行参数与脚本版相同（带参数运行时仍是命令行流程，不弹图形界面）：
 
    ```powershell
-   .\CoachAnnouncer-Setup-v1.7.5.exe --dir "<WestPlay 安装目录>"
-   .\CoachAnnouncer-Setup-v1.7.5.exe --dry-run     # 只显示将做什么，不写任何文件
-   .\CoachAnnouncer-Setup-v1.7.5.exe --no-baibu    # 跳过百步补丁
-   .\CoachAnnouncer-Setup-v1.7.5.exe --plugins "<WestPlay 安装目录>\ui\plugins"
+   .\CoachAnnouncer-Setup-v1.8.2.exe --dir "<WestPlay 安装目录>"
+   .\CoachAnnouncer-Setup-v1.8.2.exe --dry-run     # 只显示将做什么，不写任何文件
+   .\CoachAnnouncer-Setup-v1.8.2.exe --no-baibu    # 跳过百步补丁
+   .\CoachAnnouncer-Setup-v1.8.2.exe --plugins "<WestPlay 安装目录>\ui\plugins"
    ```
 
    也可以继续用 `install.cmd`（需要 Node.js，从 `westplay-plugin/` 源码目录复制）；自动定位不到 WestPlay 时同样用 `--dir` 指定目录。
 3. **彻底退出 `westplay.exe`（包括托盘）再重新启动**，主屏确认出现「客运报站」。安装器同时会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，之后可直接从系统设置卸载。
 
-之后百步地图升级覆盖了补丁时，重跑补丁即可（`CoachAnnouncer-Setup-v1.7.5.exe patch` 不需要 Node.js，等价于 `patch-baibu.cmd`）：
+之后百步地图升级覆盖了补丁时，重跑补丁即可（`CoachAnnouncer-Setup-v1.8.2.exe patch` 不需要 Node.js，等价于 `patch-baibu.cmd`）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.7.5.exe patch                    # 打补丁（幂等）
-.\CoachAnnouncer-Setup-v1.7.5.exe patch --dry              # 只检查能否命中，不写文件
-.\CoachAnnouncer-Setup-v1.7.5.exe patch --restore          # 还原百步原文件
-.\CoachAnnouncer-Setup-v1.7.5.exe patch --target "<WestPlay 安装目录>\ui\plugins\baibu\westplay-lane-voice.js"
+.\CoachAnnouncer-Setup-v1.8.2.exe patch                    # 打补丁（幂等）
+.\CoachAnnouncer-Setup-v1.8.2.exe patch --dry              # 只检查能否命中，不写文件
+.\CoachAnnouncer-Setup-v1.8.2.exe patch --restore          # 还原百步原文件
+.\CoachAnnouncer-Setup-v1.8.2.exe patch --target "<WestPlay 安装目录>\ui\plugins\baibu\westplay-lane-voice.js"
 ```
 
-`patch-baibu.cmd` 在同目录存在 `CoachAnnouncer-Setup-v1.7.5.exe` 时会自动转交 `CoachAnnouncer-Setup-v1.7.5.exe patch`，否则退回 Node 脚本版。
+`patch-baibu.cmd` 在同目录存在 `CoachAnnouncer-Setup-v1.8.2.exe` 时会自动转交 `CoachAnnouncer-Setup-v1.8.2.exe patch`，否则退回 Node 脚本版。
 
 从源码目录开发时可自行构建 exe：
 
@@ -90,7 +92,7 @@ npm run build:exe                      # 生成 westplay-plugin/build/CoachAnnou
 ## 使用与设置
 
 - 主屏打开「客运报站」可查看下一站、剩余距离、班次进度和当前速度，并试听/暂停播报。
-- 设置项：音量、提前播报距离（默认 600 m）、与百步语音协作方式（自动 / 只在百步静音时播 / 不让路）、新单欢迎语开关。
+- 设置项：音量、提前播报距离（默认 600 m）、与百步语音协作方式（自动 / 只在百步静音时播 / 不让路）、新单欢迎语开关、五类自动播报（下一站 / 即将到站 / 终点预告 / 中途到站 / 终点到达）分别开关、真实米数开关；设置页底部「状态」卡片显示协作与距离来源等诊断信息。
 - 不打开应用页也照常播报；运行日志在 `文档\WestPlay\logs\app.log`。
 
 ## 开发与验证

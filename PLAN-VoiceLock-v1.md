@@ -1,5 +1,7 @@
 # 语音互斥方案（Voice Lock）v1
 
+> **已归档（2026-12-21）**：协议 v1 已在 1.5.0 落地并沿用至今（补丁标记 `ca-voice-lock v5`；百步 2.1.7 为当前锚点快照版本，见 `tools/patch-lib.mjs` 的 `TESTED_BAIBU_VERSIONS`）。后续又扩展了真实公里数 HUD / 液晶仪表 / 车道视图三份补丁与补偿协议；当前行为以 `westplay-plugin/README.md` 为准，本文保留作为协议设计记录。
+
 > 目标：客运报站与百步导航语音**永不重叠**，且在百步或 WestPlay 升级后能自愈或优雅降级。
 > 版本跨度：1.4.0 → 1.5.0。界面文件（`ui/app.js`、`styles.css`）不动。
 

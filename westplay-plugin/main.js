@@ -19,6 +19,7 @@ import {
   durationOf,
   clamp,
   SETTING_DEFAULTS,
+  normalizeKinds,
   APPROACH_MIN,
   APPROACH_MAX,
   VOLUME_MIN,
@@ -57,14 +58,16 @@ function loadSettings(api) {
     voiceYield: YIELD_MODES.includes(yieldMode) ? yieldMode : SETTING_DEFAULTS.voiceYield,
     welcome: api.storage.get('welcome', SETTING_DEFAULTS.welcome) === true,
     realDistance: api.storage.get('realDistance', SETTING_DEFAULTS.realDistance) !== false,
+    kinds: normalizeKinds(api.storage.get('kinds', null)),
   };
 }
 
 /**
  * @param {unknown} raw
+ * @param {{coopCheckMs?: number}} [options] 测试用：缩短协作自检的等待（默认 5 秒）
  * @returns {() => void}
  */
-export function activate(raw) {
+export function activate(raw, options = {}) {
   const api = adapt(raw);
   api.log(`启动 · version=${api.version} compatible=${api.compatible} build=${BUILD}`);
   api.log(`宿主能力 ${safeJson(api.probe())}`);
@@ -74,6 +77,8 @@ export function activate(raw) {
     getMap: api.mapCurrent,
     hasMap: () => !!api.map,
     log: api.log,
+    // 区域记忆（实测比例按粗粒度区域持久化）存在宿主 storage，下次冷启动直接沿用。
+    storage: api.storage,
   });
   const baibu = createBaibu();
   const audio = createAudio(api, {
@@ -87,6 +92,14 @@ export function activate(raw) {
   const listeners = new Set();
   /** @type {any} */
   let view = {};
+  /**
+   * 百步协作状态：pending 检测中 / enabled 事实信号生效 / stale 百步在跑但补丁没生效
+   * （多半是百步升级覆盖了补丁）/ none 未检测到百步 / lost 信号中途断了。
+   * @type {'pending'|'enabled'|'stale'|'none'|'lost'}
+   */
+  let voiceState = 'pending';
+  /** 进入"未生效/中断"之前是否成功过：决定日志与界面提示的措辞。 */
+  let voiceEverOn = false;
 
   const snapshot = () => ({
     ...view,
@@ -96,6 +109,12 @@ export function activate(raw) {
     voiceYield: settings.voiceYield,
     welcome: settings.welcome,
     realDistance: settings.realDistance,
+    kinds: { ...settings.kinds },
+    // 应用内诊断卡片用：协作状态、百步运行/语音、当前回退比例。
+    coop: voiceState,
+    baibuRunning: baibu.running(),
+    baibuVoice: baibu.label(),
+    scaleValue: realDistance.scale(),
   });
 
   const emit = () => {
@@ -135,24 +154,27 @@ export function activate(raw) {
    * 太早判定会把"还没开始"误报成"补丁没打"。只在状态变化时打一行。
    */
   const startedAt = Date.now();
-  let voiceBus = /** @type {boolean | null} */ (null);
+  const coopCheckMs = Number.isFinite(Number(options?.coopCheckMs)) ? Math.max(0, Number(options.coopCheckMs)) : 5000;
   const checkVoiceBus = () => {
-    if (Date.now() - startedAt < 5000) return;
+    if (Date.now() - startedAt < coopCheckMs) return;
     const shared = baibu.shared();
-    if (voiceBus === shared) return;
-    if (voiceBus === null) {
-      voiceBus = shared;
-      if (shared) {
+    /** @type {'enabled'|'stale'|'none'} */
+    const next = shared ? 'enabled' : baibu.detected() ? 'stale' : 'none';
+    if (next === voiceState) return;
+    const prev = voiceState;
+    voiceState = prev === 'pending' || next === 'enabled' ? next : voiceEverOn ? 'lost' : next;
+    if (next === 'enabled') voiceEverOn = true;
+    if (prev === 'pending') {
+      if (next === 'enabled') {
         api.log('百步协作 已启用（事实信号）');
-      } else if (baibu.detected()) {
-        api.log('百步协作 未生效 · 退回预测（如需启用：运行 patch-baibu.cmd 后重启 WestPlay）');
+      } else if (next === 'stale') {
+        api.log('百步协作 未生效 · 退回预测（百步可能已升级，运行 patch-baibu.cmd 重打补丁后重启 WestPlay）');
       } else {
         api.log('未检测到百步地图，语音协作跳过（报站照常）');
       }
       return;
     }
-    voiceBus = shared;
-    api.log(shared ? '百步协作 已启用' : '百步协作 信号中断 · 退回预测');
+    api.log(next === 'enabled' ? '百步协作 已启用' : '百步协作 信号中断 · 退回预测');
   };
 
   /**
@@ -191,6 +213,7 @@ export function activate(raw) {
     log: api.log,
     approachMetres: settings.approachMetres,
     welcome: settings.welcome,
+    kinds: settings.kinds,
     shouldYield,
     onView: (next) => {
       view = next;
@@ -287,6 +310,10 @@ export function activate(raw) {
           settings.welcome = value === true;
           announcer.setWelcome(settings.welcome);
           break;
+        case 'kinds':
+          settings.kinds = normalizeKinds(value);
+          announcer.setKinds(settings.kinds);
+          break;
         case 'realDistance':
           settings.realDistance = value === true;
           break;
@@ -320,7 +347,7 @@ export function activate(raw) {
       emit();
     },
     /** 界面角标用：true=事实信号生效，false=补丁未生效走预测，null=还没判定。 */
-    voiceBus: () => voiceBus,
+    voiceBus: () => (voiceState === 'pending' ? null : voiceState === 'enabled'),
     build: BUILD,
   };
 

@@ -33,10 +33,11 @@ export function createTripDiag(options = {}) {
   /**
    * 日志里截断显示值，避免长数组/对象刷屏。
    * @param {any} v
+   * @param {number} [limit]
    */
-  const brief = (v) => {
+  const brief = (v, limit = 420) => {
     const json = JSON.stringify(v ?? null);
-    return json == null ? 'undefined' : json.slice(0, 420);
+    return json == null ? 'undefined' : json.slice(0, limit);
   };
 
   /**
@@ -102,6 +103,27 @@ export function createTripDiag(options = {}) {
       log(`候选 routeStops=${brief(state?.routeStops)} offeredLines=${brief(state?.offeredLines)}`);
     } catch {
       /* 诊断失败不影响播报 */
+    }
+    // 多站班次采样：三站以上线路的中间站站名目前只认本段终点（schedule.stages 只给本段）。
+    // 要扩展 trip.js 的站名解析，得先确认 stages / route.coachStops / coachAnchors 的对应关系；
+    // 这里把原始字段整段记下来（仅多站班次），实机跑一趟就能对照。
+    const multiStop =
+      (Array.isArray(stages) && stages.length > 1) || trip.stopCount > 1 || (Number(trip.stageCount) || 0) > 1;
+    if (multiStop) {
+      try {
+        log(
+          `多站采样 stage=${(Number(trip.stageIndex) || 0) + 1}/${Number(trip.stageCount) || 0} 采用站=${trip.stopCount}(${
+            trip.stopsSource
+          }) stopNode=${trip.stopNode} stages=${brief(stages, 900)}`,
+        );
+        log(
+          `多站采样 route.coachStops=${brief(route.coachStops)} coach.coachStops=${brief(
+            state?.coach?.coachStops,
+          )} route.coachAnchors=${brief(route.coachAnchors, 900)}`,
+        );
+      } catch {
+        /* 诊断失败不影响播报 */
+      }
     }
     // 地图兜底为什么没生效：api.map 在不在、places 是什么类型、终点节点长什么样。
     try {

@@ -29,6 +29,8 @@ import { buildUninstallScript } from './uninstall-script.mjs';
 import { exists, isDir, looksLikeWestPlay, findInstalledWestPlay } from './locate.mjs';
 
 const ID = 'coachannouncer';
+/** 自定义语音包目录（相对插件目录）：覆盖升级时原样保留。 */
+const CUSTOM_DIR = 'custom';
 /** 仓库/压缩包里不属于运行时插件的内容，不复制到实机插件目录。 */
 const EXCLUDE_TOP = new Set([
   '.legacy-0.2.0',
@@ -134,6 +136,15 @@ async function copyPlugin(targetDir) {
   });
   const hadOld = await isDir(targetDir);
   try {
+    if (hadOld) {
+      // 自定义语音包放在插件目录的 custom/ 下：覆盖升级是整目录替换，必须先把旧目录里的
+      // custom/ 合并进暂存目录，否则用户放进去的 ogg 会随旧目录一起被删掉。复制失败就中止升级，
+      // 旧目录保持原样（绝不为了升级丢掉用户文件）。
+      const oldCustom = path.join(targetDir, CUSTOM_DIR);
+      if (await isDir(oldCustom)) {
+        await cp(oldCustom, path.join(staging, CUSTOM_DIR), { recursive: true });
+      }
+    }
     if (hadOld) await rename(targetDir, retired);
     try {
       await rename(staging, targetDir);

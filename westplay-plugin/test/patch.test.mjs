@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { PATCH_FILES } from '../tools/patch-lib.mjs';
+import { PATCH_FILES, TESTED_BAIBU_VERSIONS } from '../tools/patch-lib.mjs';
 
 const run = promisify(execFile);
 const script = fileURLToPath(new URL('../tools/patch-baibu.mjs', import.meta.url));
@@ -227,6 +227,39 @@ try {
   assert.ok(refused, '备份与指纹不一致时必须拒绝还原');
   assert.equal(refused.code, 4, '退出码 4 表示指纹不一致');
   assert.ok((await readFile(target, 'utf8')).includes('ca-voice-lock v5'), '拒绝还原时目标文件保持不动');
+
+  // 百步版本变化（指纹记录 2.1.7 → 当前 2.1.8）：文件仍带旧标记也要先从备份还原再重打，
+  // 并刷新指纹版本；新版本不在锚点快照列表里时提示"未经快照测试"。
+  assert.ok(TESTED_BAIBU_VERSIONS.includes('2.1.7'), '锚点快照列表应包含测试样本对应的百步版本');
+  // 上一步故意把备份换成了旧文件：先恢复成与当前指纹一致的官方原文（UPGRADED）。
+  await writeFile(backup, UPGRADED, 'utf8');
+  await writeFile(path.join(dir, 'plugin.json'), JSON.stringify({ id: 'baibu', version: '2.1.8' }), 'utf8');
+  const versionBump = await run(process.execPath, [script, '--target', target]);
+  assert.match(versionBump.stdout, /检测到百步版本变化（指纹 2\.1\.7 → 当前 2\.1\.8）/, '版本变化应自动还原后重打');
+  assert.match(versionBump.stdout, /未经锚点快照测试/, '未快照过的百步版本要给出提示');
+  const bumped = await readFile(target, 'utf8');
+  assert.equal((bumped.match(/shareVoice\(\)/g) ?? []).length, 5, '版本变化重打不能重复插入补丁块');
+  assert.ok(bumped.includes('ca-voice-lock v5'), '版本变化重打后仍带当前标记');
+  assert.equal(hash(await readFile(backup, 'utf8')), hash(UPGRADED), '版本变化重打后备份仍是官方原文');
+  assert.equal(JSON.parse(await readFile(stamp, 'utf8')).baibuVersion, '2.1.8', '指纹应刷新为当前百步版本');
+  const afterBump = await run(process.execPath, [script, '--target', target]);
+  assert.match(afterBump.stdout, /已打过/, '版本一致后再次运行应跳过');
+  await writeFile(path.join(dir, 'plugin.json'), JSON.stringify({ id: 'baibu', version: '2.1.7' }), 'utf8');
+
+  // 版本变化但备份丢了：拒绝重打（退出码 4），不覆盖目标文件
+  await writeFile(path.join(dir, 'plugin.json'), JSON.stringify({ id: 'baibu', version: '2.1.9' }), 'utf8');
+  await rm(backup, { force: true });
+  const beforeMissing = await readFile(target, 'utf8');
+  let missingBackup = null;
+  try {
+    await run(process.execPath, [script, '--target', target]);
+  } catch (error) {
+    missingBackup = error;
+  }
+  assert.ok(missingBackup, '版本变化且没有备份时必须失败');
+  assert.equal(missingBackup.code, 4, '退出码 4 表示无法安全还原');
+  assert.equal(hash(await readFile(target, 'utf8')), hash(beforeMissing), '失败时不得改动目标文件');
+  await writeFile(path.join(dir, 'plugin.json'), JSON.stringify({ id: 'baibu', version: '2.1.7' }), 'utf8');
 
   console.log('patch.test.mjs 全部通过');
 } finally {

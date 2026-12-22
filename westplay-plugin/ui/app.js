@@ -92,6 +92,72 @@ function yieldLabel(snap) {
   return YIELD_LABEL[snap.yield] || '可播报';
 }
 
+/** 设置页「播报」分组里可单独开关的自动播报类型。 */
+const KIND_OPTIONS = [
+  { key: 'next', label: '下一站', hint: '目标站变化时播「下一站 X」' },
+  { key: 'approaching', label: '即将到站', hint: '进入提前距离时播「即将到站」' },
+  { key: 'terminal_soon', label: '终点预告', hint: '最后一段快到终点时播「即将到达终点站」' },
+  { key: 'arrive', label: '中途到站', hint: '中途站停稳后播「到了」' },
+  { key: 'finish', label: '终点到达', hint: '终点站停稳后播「终点站到了」' },
+];
+
+/** 诊断卡片：协作状态 / 距离来源 / 播报类型 / 形态 / 让路原因的显示文案。 */
+/** @type {Record<string, string>} */
+const COOP_LABELS = {
+  pending: '检测中…',
+  enabled: '已启用（事实信号）',
+  stale: '未生效 · 百步可能已升级，请重跑补丁',
+  none: '未检测到百步',
+  lost: '信号中断 · 退回预测',
+};
+/** @type {Record<string, string>} */
+const SOURCE_LABELS = {
+  track: '路线折线',
+  scale: '行驶实测比例',
+  map: '地图比例',
+  saved: '区域记忆比例',
+  default: '默认 19',
+  game: '游戏米数',
+  passed: '已过站',
+};
+/** @type {Record<string, string>} */
+const KIND_LABELS = {
+  welcome: '欢迎语',
+  next: '下一站',
+  approaching: '即将到站',
+  terminal_soon: '终点预告',
+  arrive: '中途到站',
+  finish: '终点到达',
+};
+/** @type {Record<string, string>} */
+const FORM_LABELS = { full: '', core: '（核心）', name: '（仅站名）' };
+/** @type {Record<string, string>} */
+const YIELD_REASON_LABELS = {
+  'baibu-voice': '百步正在说',
+  'baibu-turn': '百步路口预告',
+  'baibu-change': '百步变道提示',
+  'baibu-arrive': '百步到达提示',
+  'baibu-clear': '可播报',
+  'baibu-no-feed': '百步无数据',
+  'baibu-voice-off': '百步语音已关',
+  'baibu-absent': '未检测到百步',
+  always: '等百步静音',
+  timeout: '等让路超时',
+  'finish-first': '到站优先',
+  'arrive-first': '到站优先',
+  off: '不让路',
+  never: '不让路',
+  clear: '可播报',
+};
+
+/** 诊断卡片里百步状态的文案。 @param {any} snap */
+function baibuDiagLabel(snap) {
+  if (snap.coop === 'pending') return '检测中…';
+  if (snap.coop === 'none') return '未检测到百步';
+  const running = snap.baibuRunning ? '运行中' : '未运行';
+  return `${running} · 语音${snap.baibuVoice || '-'}`;
+}
+
 /** 拆成数值和单位两段，单位在界面里降一级字号。 */
 /** @param {number | null | undefined} metres */
 function formatDistance(metres) {
@@ -202,7 +268,11 @@ export function createAppPage(api, ctx) {
       const trackLine = el(doc, 'div', 'ca-track-line');
       track.hidden = true;
 
-      hero.append(eyebrow, mainRow, track);
+      // 协作补丁未生效（多半是百步升级覆盖了补丁）：主屏直接提示，不用翻日志。
+      const notice = el(doc, 'div', 'ca-notice', '');
+      notice.hidden = true;
+
+      hero.append(eyebrow, mainRow, track, notice);
 
       // ---- 三格统计 ----
       const stats = el(doc, 'div', 'ca-stats');
@@ -325,6 +395,19 @@ export function createAppPage(api, ctx) {
         hint: '进入该距离时播「即将到站」',
       }));
 
+      /** 分类播报开关：关掉哪类就不自动播哪类（手动试听不受限）。 @type {Record<string, HTMLInputElement>} */
+      const kindInputs = {};
+      for (const item of KIND_OPTIONS) {
+        const box = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
+        box.type = 'checkbox';
+        switchRow(item.label, box, item.hint);
+        box.addEventListener('change', () => {
+          const current = ctx.snapshot().kinds || {};
+          ctx.setSetting('kinds', { ...current, [item.key]: box.checked });
+        });
+        kindInputs[item.key] = box;
+      }
+
       group('显示');
 
       const welcome = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
@@ -334,6 +417,34 @@ export function createAppPage(api, ctx) {
       const realDistance = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
       realDistance.type = 'checkbox';
       switchRow('真实米数', realDistance, '关闭后距离、剩余时间和提前量改用游戏原始米数');
+
+      group('状态');
+
+      /** 只读诊断行：排错时截这一张卡片即可。 @param {string} label */
+      const diagRow = (label) => {
+        const wrap = el(doc, 'div', 'ca-row diag');
+        const main = el(doc, 'div', 'ca-row-main');
+        main.appendChild(el(doc, 'span', 'ca-row-label', label));
+        const value = el(doc, 'span', 'ca-row-value wide', '—');
+        main.appendChild(value);
+        wrap.appendChild(main);
+        settingsInner.appendChild(wrap);
+        return value;
+      };
+      const diagCoop = diagRow('百步协作');
+      const diagBaibu = diagRow('百步状态');
+      const diagSource = diagRow('距离来源');
+      const diagScale = diagRow('当前比例');
+      const diagLast = diagRow('最近播报');
+      const diagYield = diagRow('让路原因');
+      settingsInner.appendChild(
+        el(
+          doc,
+          'small',
+          'ca-row-hint ca-diag-hint',
+          '自定义语音包：把同名 ogg 放到插件目录 custom/audio/ 下（如 custom/audio/parts/next.after.ogg），覆盖升级时保留。',
+        ),
+      );
 
       root.appendChild(settings);
 
@@ -483,6 +594,26 @@ export function createAppPage(api, ctx) {
         yieldMode.value = snap.voiceYield ?? SETTING_DEFAULTS.voiceYield;
         welcome.checked = snap.welcome === true;
         realDistance.checked = real;
+        for (const item of KIND_OPTIONS) {
+          kindInputs[item.key].checked = snap.kinds ? snap.kinds[item.key] !== false : true;
+        }
+
+        // 协作补丁未生效（多半是百步升级覆盖了补丁）：主屏提示，不用翻日志。
+        const coopStale = snap.coop === 'stale' || snap.coop === 'lost';
+        notice.hidden = !coopStale;
+        notice.textContent = coopStale ? '百步语音协作补丁未生效（百步可能已升级）· 重跑补丁后重启 WestPlay' : '';
+        diagCoop.textContent = COOP_LABELS[snap.coop] || '—';
+        diagCoop.classList.toggle('warn', coopStale);
+        diagBaibu.textContent = baibuDiagLabel(snap);
+        diagSource.textContent = snap.metresSource ? SOURCE_LABELS[snap.metresSource] || snap.metresSource : '—';
+        diagScale.textContent = Number.isFinite(snap.scaleValue) ? Number(snap.scaleValue).toFixed(1) : '—';
+        diagLast.textContent = snap.last
+          ? `${KIND_LABELS[snap.last] || snap.last}${FORM_LABELS[snap.form] ?? ''}`
+          : '—';
+        diagYield.textContent =
+          !snap.active && !snap.yield
+            ? '—'
+            : `${yieldLabel(snap)}${snap.yield && YIELD_REASON_LABELS[snap.yield] ? ` · ${YIELD_REASON_LABELS[snap.yield]}` : ''}`;
       };
 
       /** 设置面板展示。 */

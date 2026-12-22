@@ -19,6 +19,22 @@ export const SETTING_DEFAULTS = {
   realDistance: true,
 };
 
+/** 可单独开关的自动播报类型（欢迎语另有 welcome 设置）。 */
+export const ANNOUNCE_KINDS = ['next', 'approaching', 'terminal_soon', 'arrive', 'finish'];
+
+/**
+ * 播报类型开关归一化：缺省、非对象或非法值一律按开启处理（保持旧版本全部播报的行为）。
+ * @param {unknown} value
+ * @returns {Record<string, boolean>}
+ */
+export function normalizeKinds(value) {
+  const saved = value && typeof value === 'object' ? /** @type {Record<string, unknown>} */ (value) : {};
+  /** @type {Record<string, boolean>} */
+  const out = {};
+  for (const kind of ANNOUNCE_KINDS) out[kind] = saved[kind] !== false;
+  return out;
+}
+
 /** 提前播报距离（米）的夹取范围与步长。 */
 export const APPROACH_MIN = 300;
 export const APPROACH_MAX = 1500;

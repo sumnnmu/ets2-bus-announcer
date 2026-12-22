@@ -104,6 +104,17 @@ const doc = {
   },
 };
 
+/** @param {any} node @param {(n: any) => boolean} predicate @returns {any} */
+const findNode = (node, predicate) => {
+  if (!node) return null;
+  if (predicate(node)) return node;
+  for (const child of node.children ?? []) {
+    const hit = findNode(child, predicate);
+    if (hit) return hit;
+  }
+  return null;
+};
+
 // ---------- 最小 Audio / fetch ----------
 class FakeAudio {
   static instances = [];
@@ -348,6 +359,43 @@ assert.ok(
   '兜底成功后应播 gijon 的站名，而不是哑着播',
 );
 
+// 游戏暂停（公交站面板点「下车乘客」等）不打断正在播的片段，只拦新播报
+{
+  FakeAudio.autoEnd = false;
+  const pauseState = makeState();
+  pauseState.route = { ...makeState().route, id: 'route-3' };
+  // 停在下一站（距 0 m）：到站播报比上一条「下一站」更急，会立即起播
+  pauseState.routeNext = 2;
+  const startAt = FakeAudio.instances.length;
+  api.store.set({ ...pauseState });
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  const clip = FakeAudio.instances.slice(startAt).at(-1);
+  assert.ok(clip && !clip.paused, '新路线应起播');
+  const plays = clip.plays;
+  api.store.set({
+    ...pauseState,
+    telemetry: { paused: true, navigationDistance: 5000, navigationTime: 20 },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(clip.paused, false, '游戏暂停不应停掉正在播的片段');
+  assert.equal(clip.plays, plays, '游戏暂停期间不应重播或打断');
+  assert.ok(
+    api.logs.some((line) => line.includes('游戏暂停')),
+    '日志要写明暂停不发起新播报',
+  );
+  assert.ok(
+    api.logs.some((line) => line.includes('播放失败') || line.includes('播放被拒')) === false,
+    '不应触发播放错误',
+  );
+  // 放完这一条、再恢复可播
+  FakeAudio.autoEnd = true;
+  clip.onended?.();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  api.store.set({ ...pauseState });
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.ok(api.logs.some((line) => line.includes('恢复可播')), '恢复后应记恢复可播');
+}
+
 // 卸载
 unmount();
 assert.equal(container.children.length, 0, '卸载应移除根节点');
@@ -505,6 +553,93 @@ assert.ok(removed.includes('wp-coach-until'), '卸载要撤掉"我们在说话"�
   assert.ok(played.some((src) => src.endsWith('audio/parts/next.before.ogg')), '没装百步时 always 模式应立即播报');
   assert.ok(!host2.logs.some((line) => line.includes('让路开始')), '没装百步时不应判让路');
   teardown();
+}
+
+// 自定义语音包：插件目录 custom/ 下的同名片段优先播放，没有的片段回退内置
+{
+  const { createAudio } = await import('../audio.js');
+  FakeAudio.autoEnd = true;
+  const originalFetch = globalThis.fetch;
+  const customUrl = 'http://host/plugins/coachannouncer/custom/audio/parts/next.before.ogg';
+  globalThis.fetch = async (url) => ({
+    ok: String(url) === customUrl || String(url).includes('audio/stations/olhao.ogg'),
+  });
+  const logs = [];
+  const audioCustom = createAudio(
+    { asset: (p) => `http://host/plugins/coachannouncer/${p}`, log: (line) => logs.push(line) },
+    { log: (line) => logs.push(line), duckMusic: false },
+  );
+  const start = FakeAudio.instances.length;
+  await audioCustom.playSequence(['audio/parts/next.before.ogg', 'audio/stations/olhao.ogg'], { gap: 0 });
+  const played = FakeAudio.instances.slice(start).map((audio) => audio.src);
+  assert.equal(played.length, 2, '两个片段都应播放');
+  assert.ok(played[0].endsWith('custom/audio/parts/next.before.ogg'), 'custom/ 下有同名片段时优先用自定义');
+  assert.ok(played[1].endsWith('audio/stations/olhao.ogg'), 'custom/ 没有的片段回退内置');
+  assert.ok(
+    logs.some((line) => line.includes('自定义片段：custom/audio/parts/next.before.ogg')),
+    '用了自定义片段要留日志',
+  );
+  assert.ok(!logs.some((line) => line.includes('片段缺失')), '回退内置不算缺失');
+  globalThis.fetch = originalFetch;
+}
+
+// 百步在跑但协作补丁没生效（如百步升级覆盖了补丁）：主屏提示 + 诊断卡片 + 分类播报开关
+{
+  storage.set('westplay.plugins.baibu.settings', JSON.stringify({ voice: true }));
+  storage.delete('wp-voice-busy');
+  storage.delete('baibu-cluster');
+  const host3 = makeHost();
+  const teardown = mod.activate(host3, { coopCheckMs: 20 });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  host3.store.set({ ...host3.store.state });
+  // 状态推送按 250 ms 节流：首帧在激活时已跑过，这里等下一次 tick 做完协作自检。
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.ok(
+    host3.logs.some((line) => line.includes('百步协作 未生效') && line.includes('重打补丁')),
+    '百步在跑但读不到事实信号应记录未生效',
+  );
+  assert.ok(host3.app, '应注册主屏应用');
+
+  const container2 = doc.createElement('div');
+  container2.className = 'screen app-window';
+  const unmount2 = host3.app.render(container2);
+  const root2 = container2.children[0];
+  assert.equal(root2.className, 'ca-app');
+  const notice = findNode(root2, (n) => n.className.includes('ca-notice'));
+  assert.ok(notice, '主屏应有协作提示条');
+  assert.equal(notice.hidden, false, '协作未生效时提示条应显示');
+  assert.ok(notice.textContent.includes('补丁未生效'), '提示条要说明补丁未生效');
+  assert.ok(notice.textContent.includes('重跑补丁'), '提示条要告诉用户怎么办');
+  const coopRow = findNode(root2, (n) => n.className.includes('ca-row diag') && n.textContent.includes('百步协作'));
+  assert.ok(coopRow && coopRow.textContent.includes('未生效'), '诊断卡片应显示百步协作未生效');
+  const lastRow = findNode(root2, (n) => n.className.includes('ca-row diag') && n.textContent.includes('最近播报'));
+  assert.ok(lastRow && lastRow.textContent.includes('下一站'), '诊断卡片应显示最近一条播报');
+  const yieldRow = findNode(
+    root2,
+    (n) => n.className.includes('ca-row diag') && n.textContent.includes('让路原因'),
+  );
+  assert.ok(yieldRow && yieldRow.textContent.length > '让路原因'.length, '诊断卡片应显示让路原因');
+
+  // 分类播报开关：取消「下一站」应写入 kinds.next=false 并持久化，其他类型不受影响
+  const nextLabel = findNode(
+    root2,
+    (n) => n.tagName === 'LABEL' && n.className.includes('switch') && n.textContent.includes('目标站变化时播'),
+  );
+  assert.ok(nextLabel, '设置页应有「下一站」播报开关');
+  const nextBox = findNode(nextLabel, (n) => n.tagName === 'INPUT');
+  assert.ok(nextBox && nextBox.checked === true, '「下一站」默认开启');
+  nextBox.checked = false;
+  nextBox.dispatch('change');
+  const kinds = host3.settings.get('kinds');
+  assert.equal(kinds.next, false, '关掉下一站应持久化 kinds.next=false');
+  assert.equal(kinds.approaching, true, '其他类型不受影响');
+  nextBox.checked = true;
+  nextBox.dispatch('change');
+  assert.equal(host3.settings.get('kinds').next, true, '重新打开应恢复');
+
+  unmount2();
+  teardown();
+  storage.delete('westplay.plugins.baibu.settings');
 }
 
 console.log('host.test.mjs 全部通过');

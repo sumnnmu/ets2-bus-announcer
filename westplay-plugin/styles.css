@@ -8,18 +8,19 @@
    换屏幕不用逐条改，只改这一个基准。
 
    版式：单栏——eyebrow → 站名 / 距离 → 路线轨 → 三格统计 → 操作。
-   配色：底 #1f1f1f / 卡片 #292929 / 描边 #3f3f3f / 字 #ffffff /
-         次要 #b1b1b1 / 强调 #97c459（取自设计稿取色）。 */
+   配色：底 #1f1f1f / 卡片 #292929 / 描边 #454545 / 字 #ffffff /
+         次要 #c9c9c9 / 强调 #9fd063（取自设计稿取色；次要字比设计稿略亮，
+         低分辨率车机屏缩小后仍能看清）。 */
 
 .ca-app {
   --ca-bg: #1f1f1f;
   --ca-card: #292929;
-  --ca-line: #3f3f3f;
+  --ca-line: #454545;
   --ca-fg: #ffffff;
-  --ca-dim: #b1b1b1;
-  --ca-faint: #797979;
-  --ca-accent: #97c459;
-  --ca-warn: #e0a33a;
+  --ca-dim: #c9c9c9;
+  --ca-faint: #9d9d9d;
+  --ca-accent: #9fd063;
+  --ca-warn: #e6ab45;
   /* 设置页标签列宽，值随视口变长，hint 缩进靠它对齐。 */
   --ca-label-col: clamp(150px, 15vmin, 240px);
 
@@ -44,7 +45,8 @@
   font-size: clamp(18px, 2.7vmin, 30px);
   font-weight: 400;
   line-height: 1.45;
-  -webkit-font-smoothing: antialiased;
+  /* 不写 -webkit-font-smoothing: antialiased：它会让小字变细发虚，
+     游戏内车机屏幕是低分辨率贴图，默认渲染更经得起缩小。 */
 }
 
 /* ---------- 头部 ---------- */
@@ -82,7 +84,7 @@
 
 /* 构建号：实机上没变成 1.1.1 就是还在跑旧包。 */
 .ca-build {
-  font-size: .5em;
+  font-size: .56em;
   font-weight: 500;
   letter-spacing: 0;
   color: var(--ca-faint);
@@ -173,8 +175,8 @@
 }
 
 .ca-eyebrow {
-  font-size: .72em;
-  letter-spacing: .14em;
+  font-size: .78em;
+  letter-spacing: .12em;
   color: var(--ca-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -221,7 +223,7 @@
 
 .ca-leg {
   margin-top: .2em;
-  font-size: .66em;
+  font-size: .74em;
   line-height: 1.4;
   color: var(--ca-dim);
   white-space: nowrap;
@@ -237,9 +239,10 @@
 
 .ca-dist {
   font-size: clamp(96px, 23vmin, 250px);
-  font-weight: 300;
+  /* 原来 300 的细体在低清车机屏上缩小后笔画会糊掉，改用 400。 */
+  font-weight: 400;
   line-height: .95;
-  letter-spacing: -.03em;
+  letter-spacing: -.02em;
   font-variant-numeric: tabular-nums;
   color: var(--ca-fg);
 }
@@ -254,7 +257,7 @@
 
 .ca-eta {
   margin-top: .25em;
-  font-size: .66em;
+  font-size: .74em;
   color: var(--ca-dim);
   font-variant-numeric: tabular-nums;
 }
@@ -339,7 +342,7 @@
   position: absolute;
   top: 26px;
   max-width: 40%;
-  font-size: .64em;
+  font-size: .72em;
   line-height: 1.3;
   color: var(--ca-dim);
   white-space: nowrap;
@@ -387,7 +390,7 @@
 
 .ca-stat-label {
   display: block;
-  font-size: .72em;
+  font-size: .78em;
   color: var(--ca-dim);
 }
 
@@ -524,9 +527,9 @@
 
 .ca-group-title {
   margin: .7em 0 .1em;
-  font-size: .6em;
+  font-size: .68em;
   font-weight: 600;
-  letter-spacing: .12em;
+  letter-spacing: .1em;
   color: var(--ca-dim);
 }
 
@@ -558,7 +561,7 @@
 .ca-row-hint {
   display: block;
   margin: .1em 0 0 calc(var(--ca-label-col) + .7em);
-  font-size: .62em;
+  font-size: .7em;
   line-height: 1.4;
   color: var(--ca-dim);
 }
@@ -654,6 +657,45 @@
 .ca-check:focus-visible {
   outline: 2px solid var(--ca-accent);
   outline-offset: 2px;
+}
+
+/* 诊断卡片用：只读值靠右、占满剩余宽度，过长时省略。 */
+.ca-row-value.wide {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: right;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ca-row-value.warn {
+  color: var(--ca-warn);
+}
+
+.ca-diag-hint {
+  display: block;
+  margin: .6em 0 0;
+  font-size: .7em;
+  line-height: 1.4;
+  color: var(--ca-dim);
+}
+
+/* 主屏协作提示条：百步补丁未生效时出现在路线轨下方。 */
+.ca-notice {
+  margin-top: .7em;
+  padding: .35em .7em;
+  border-radius: .4em;
+  border: 1px solid rgba(230, 171, 69, 0.6);
+  background: rgba(230, 171, 69, 0.16);
+  color: var(--ca-warn);
+  font-size: .7em;
+  line-height: 1.4;
+}
+
+.ca-notice[hidden] {
+  display: none;
 }
 
 /* ---------- 小屏兜底 ---------- */

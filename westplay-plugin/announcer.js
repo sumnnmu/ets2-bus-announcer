@@ -20,6 +20,7 @@ import {
   BRIEF_MS,
   durationOf as clipDuration,
   reachOf as reachFor,
+  normalizeKinds,
   APPROACH_MIN,
   APPROACH_MAX,
   SETTING_DEFAULTS,
@@ -82,6 +83,7 @@ function blankView() {
     stageIndex: -1,
     stageCount: 0,
     stopsSource: 'none',
+    metresSource: '',
     fallback: false,
     last: '',
     brief: false,
@@ -106,6 +108,7 @@ function blankView() {
    *   minGapMs?: number,
    *   approachMetres?: number,
    *   welcome?: boolean,
+   *   kinds?: Record<string, boolean>,
    *   yieldWaitMs?: number,
    * }} options
    */
@@ -121,12 +124,15 @@ export function createAnnouncer(options) {
     minGapMs = 1500,
     approachMetres = SETTING_DEFAULTS.approachMetres,
     welcome = SETTING_DEFAULTS.welcome,
+    kinds = {},
     yieldWaitMs = YIELD_WAIT_MS,
   } = options;
 
   let enabled = true;
   let approach = approachMetres;
   let welcomeOn = welcome;
+  /** 各自动播报类型的开关：关掉的那类事件不排队（手动试听不受限）。 */
+  let kindOn = normalizeKinds(kinds);
   /** @type {Set<string>} */
   let announced = new Set();
   /** 这一腿/这一单的键（不含几何路线指纹）：绕路重算不清去重，换段/换单才清。 */
@@ -151,6 +157,10 @@ export function createAnnouncer(options) {
   let thinWarned = false;
   /** 上次 tick 是否可播，用来在静音/恢复时各记一行。 */
   let lastCanPlay = true;
+  /** 上次 tick 是否处于"自动播报关了 / 游戏画面不在前台"的硬静音状态（日志去重用）。 */
+  let lastSilent = false;
+  /** 上次 tick 是否处于"游戏暂停"状态（暂停只拦新播报，不打断正在播的，日志去重用）。 */
+  let lastPaused = false;
   /** 欢迎语"等站名"的状态：哪一单、从什么时候开始等。 */
   let welcomeWaitKey = '';
   let welcomeWaitAt = 0;
@@ -564,7 +574,12 @@ export function createAnnouncer(options) {
       return;
     }
 
-    const canPlay = enabled && !trip.paused && trip.shown;
+    // 不能播分两档：
+    //   silent：自动播报关了 / 游戏画面不在前台 → 立刻停声、清排队；
+    //   paused：游戏暂停（Esc 菜单、公交站面板点「下车乘客」时游戏会短暂暂停一两秒）→
+    //           不发起新播报，但不打断正在播的那条，否则到站播报会被拦腰切断。
+    const silent = !enabled || !trip.shown;
+    const paused = !silent && trip.paused;
     view = {
       active: true,
       paused: trip.paused,
@@ -581,6 +596,7 @@ export function createAnnouncer(options) {
       stageIndex: trip.stageIndex,
       stageCount: trip.stageCount,
       stopsSource: trip.stopsSource,
+      metresSource: trip.metresSource ?? '',
       fallback: trip.fallback,
       last: view.last,
       brief: view.brief,
@@ -625,12 +641,14 @@ export function createAnnouncer(options) {
       }
     }
 
-    if (!canPlay) {
-      // 哪一项挡的要看得到：enabled=自动播报开关，paused=游戏暂停，shown=游戏画面不在前台。
-      if (lastCanPlay) log(`静音 · enabled=${enabled} paused=${trip.paused} shown=${trip.shown}`);
+    if (silent) {
+      // 哪一项挡的要看得到：enabled=自动播报开关，shown=游戏画面不在前台（此时 paused 也可能为真）。
+      if (!lastSilent) log(`静音 · enabled=${enabled} paused=${trip.paused} shown=${trip.shown}`);
+      lastSilent = true;
+      lastPaused = false;
       lastCanPlay = false;
       pending = null;
-      // 静音/暂停会停声：清掉占麦状态，否则恢复后旧的 playingUntil 会挡住新播报，
+      // 静音会停声：清掉占麦状态，否则恢复后旧的 playingUntil 会挡住新播报，
       // 旧播放的 Promise 落定时也不该再改状态。
       clearPlaying();
       if (playable) {
@@ -641,6 +659,19 @@ export function createAnnouncer(options) {
       return;
     }
 
+    if (paused) {
+      // 暂停只拦住"新的播报"：不清 pending、不清占麦、不调 onSilence，正在播的片段照常播完；
+      // 排队的等恢复后照常走 stillValid 判定，过期就放弃，不过期就补播。
+      if (!lastPaused) log('游戏暂停 · 不发起新播报（正在播的照常播完）');
+      lastPaused = true;
+      lastSilent = false;
+      lastCanPlay = false;
+      onView(view);
+      return;
+    }
+
+    lastSilent = false;
+    lastPaused = false;
     playable = true;
     if (!lastCanPlay) {
       lastCanPlay = true;
@@ -708,7 +739,9 @@ export function createAnnouncer(options) {
     }
 
     const kind = eventOf(trip);
-    if (kind) queue(kind, trip, t);
+    // 用户关掉的那一类不排队：不记 announced，换站/进提前量等事件下次照常判定，
+    // 之后重新打开开关也不会补播已经错过的内容。
+    if (kind && kindOn[kind] !== false) queue(kind, trip, t);
     // 等太久、车已过站：先放弃，再谈播不播。
     if (pending && !stillValid(pending, trip)) {
       const job = pending;
@@ -749,6 +782,10 @@ export function createAnnouncer(options) {
     /** @param {boolean} value */
     setWelcome(value) {
       welcomeOn = value;
+    },
+    /** 播报类型开关：缺省项按开启处理（normalizeKinds）。 @param {Record<string, boolean> | unknown} next */
+    setKinds(next) {
+      kindOn = normalizeKinds(next);
     },
     /**
      * 试听：不受自动开关和去重限制，但仍走同一个声音出口。
