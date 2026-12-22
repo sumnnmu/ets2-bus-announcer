@@ -550,13 +550,26 @@ export function createAnnouncer(options) {
     const t = now();
 
     if (!trip) {
+      // 到站后游戏清掉路线（结算画面 / 行程结束）时，正在播的到站播报必须说完：
+      // 实机 12:29 finish 全长约 13.4 s，路线在 10.6 s 就清空了，
+      // 直接 clearPlaying + onSilence 会把尾句切掉。其余播报（欢迎语等）照旧立刻停。
+      const arrivalSpeaking = playingActive && (playingKind === 'finish' || playingKind === 'arrive');
       pending = null;
       lastStopKey = null;
       legKey = '';
       routeKey = '';
       reached = null;
       announced.clear();
-      clearPlaying();
+      if (arrivalSpeaking) {
+        // 不清占麦：让 speak 的 Promise 正常落定后再更新状态；也不调 onSilence。
+        playable = false;
+      } else {
+        clearPlaying();
+        if (playable) {
+          playable = false;
+          onSilence();
+        }
+      }
       thinWarned = false;
       // 行程结束就忘掉"这一单欢迎过"：routeId 为空时，新订单靠 站数|段数 区分，
       // 残留的 welcomeRoute / welcomeWaitKey 会把下一单的欢迎语吞掉或跳过等站名。
@@ -565,10 +578,6 @@ export function createAnnouncer(options) {
       welcomeStageIndex = -1;
       welcomeWaitKey = '';
       welcomeWaitAt = 0;
-      if (playable) {
-        playable = false;
-        onSilence();
-      }
       view = blankView();
       onView(view);
       return;

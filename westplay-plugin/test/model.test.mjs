@@ -2094,6 +2094,74 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
 }
 
 {
+  // 行程结束时正在播的到站播报要说完（实机 12:29：finish 13.4 s，路线 10.6 s 就被清空）
+  now = 900_000;
+  const played = [];
+  const silences = [];
+  let finishResolve;
+  const a = createAnnouncer({
+    speak: (kind) => {
+      played.push(kind);
+      if (kind === 'finish') {
+        return new Promise((resolve) => {
+          finishResolve = resolve;
+        });
+      }
+      return undefined;
+    },
+    onSilence: () => silences.push(now),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 13_000,
+  });
+  const atStop = {
+    ...trip,
+    stopNode: 3,
+    stopIndex: 1,
+    stopCount: 2,
+    isLast: true,
+    passed: true,
+    metres: 0,
+    speed: 0,
+    paused: false,
+    shown: true,
+  };
+  a.tick(atStop);
+  assert.deepEqual(played, ['finish'], '到站播 finish');
+  now += 10_600;
+  a.tick(null);
+  assert.deepEqual(silences, [], '行程结束不能掐断正在播的 finish');
+  assert.deepEqual(played, ['finish'], '路线清空时不补播别的');
+  now += 250;
+  a.tick(null);
+  assert.deepEqual(silences, [], '路线持续为空也不打断');
+  finishResolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  now += 250;
+  a.tick(null);
+  assert.deepEqual(silences, [], '播完后不再需要停声');
+
+  // 非到站播报（如欢迎语）行程结束仍照旧立刻停声
+  now = 910_000;
+  const quiet = [];
+  const b = createAnnouncer({
+    speak: (kind) => {
+      quiet.push(kind);
+      return new Promise(() => {});
+    },
+    welcome: true,
+    onSilence: () => quiet.push('silence'),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+  });
+  b.tick({ ...trip, paused: false, shown: true });
+  assert.deepEqual(quiet, ['welcome'], '新单播欢迎语');
+  now += 1000;
+  b.tick(null);
+  assert.deepEqual(quiet, ['welcome', 'silence'], '欢迎语在行程结束时照旧停声');
+}
+
+{
   // 共享公式与时长表单点（config.js）：状态机统一使用同一口径
   assert.equal(reachOf(0, 600), 600, '停车时退回设置距离');
   assert.equal(reachOf(10, 600), 250, '低速按 25 秒算，但不低于 250 m');
