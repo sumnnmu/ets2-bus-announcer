@@ -9,6 +9,9 @@
 
   custom/audio/parts/<类型>.before.ogg   前句
   custom/audio/parts/<类型>.after.ogg    尾句
+  custom/audio/parts/welcome.via.before.ogg  欢迎语有途经站时的衔接语（“的长途客车，途经”）
+  custom/audio/parts/welcome.via.sep.ogg     途经站之间的间隔
+  custom/audio/parts/welcome.via.after.ogg   欢迎语有途经站时的安全提醒尾段
   custom/audio/stations/<城市 slug>.ogg  站名
   custom/audio/chime.ogg                 提示音
 

@@ -185,6 +185,54 @@ export function describeName(state, trip) {
 }
 
 /**
+ * 整条线路的最终目的地（欢迎语「本车开往 X」用）。
+ * 有 schedule.stages 时取最后一段的终点；没有 stages（宿主只在 coach 里给 stageCount、
+ * 路线是整条线路）时返回空，交给 places.js 按路线末端节点坐标兜底。
+ * @param {any} state
+ */
+export function describeDestination(state) {
+  const stages = state?.schedule?.stages;
+  if (!Array.isArray(stages) || stages.length === 0) return { slug: '', name: '', source: 'none' };
+  const last = stages[stages.length - 1];
+  const slug = tokenSlug(last?.target);
+  const name = text(last?.targetName);
+  if (slug) return { slug, name: name || slug, source: 'stage' };
+  if (name) {
+    const fromName = slugify(name);
+    if (fromName) return { slug: fromName, name, source: 'stageName' };
+  }
+  return { slug: '', name: '', source: 'none' };
+}
+
+/**
+ * 途经站（欢迎语「途经 A、B」用）：整条线路终点之前、当前段及之后的中间站。
+ * 有 schedule.stages 时取 stages[currentStage .. 末段-1] 的 target；
+ * 没有 stages 时先给出路线 coachStops 里的中间节点，等 places.js 用坐标查名。
+ * @param {any} state
+ * @param {{slug: string}} destination
+ * @returns {{slug: string, name: string, stopNode: number | null, source: string}[]}
+ */
+export function describeVia(state, destination) {
+  const stages = state?.schedule?.stages;
+  if (!Array.isArray(stages) || stages.length === 0) return [];
+  const stage = stageOf(state);
+  const start = stage && stage.index >= 0 ? stage.index : 0;
+  /** @type {{slug: string, name: string, stopNode: number | null, source: string}[]} */
+  const out = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (let i = Math.max(0, start); i < stages.length - 1; i += 1) {
+    const item = stages[i];
+    const name = text(item?.targetName);
+    const slug = tokenSlug(item?.target) || slugify(name);
+    if (!slug || seen.has(slug) || slug === destination.slug) continue;
+    seen.add(slug);
+    out.push({ slug, name: name || slug, stopNode: null, source: 'stage' });
+  }
+  return out;
+}
+
+/**
  * 路线指纹：区分同一订单里的不同腿（每段换路线时节点数/首尾节点会变）。
  * 宿主换段时先推进 stage、晚几百毫秒才换 route，靠它认出"还是旧路线"。
  * @param {any} route
@@ -247,6 +295,19 @@ export function readTrip(state, real) {
   const isLast = stop === stops[stops.length - 1];
   const stage = stageOf(state);
   const name = describeName(state, { isLast });
+  const destination = describeDestination(state);
+  const hasStages = Array.isArray(stages) && stages.length > 0;
+  let via = describeVia(state, destination);
+  if (via.length === 0 && !hasStages) {
+    const lastNode = route.nodes.length - 1;
+    /** @type {Set<number>} */
+    const seenNodes = new Set();
+    for (const node of stops) {
+      if (node < next || node === lastNode || seenNodes.has(node)) continue;
+      seenNodes.add(node);
+      via.push({ slug: '', name: '', stopNode: node, source: 'none' });
+    }
+  }
 
   const gameMetres = Math.max(0, from - to);
   let metres = gameMetres;
@@ -284,6 +345,11 @@ export function readTrip(state, real) {
     slug: name.slug,
     name: name.name,
     nameSource: name.source,
+    // 整条线路的最终目的地：欢迎语用；当前站名仍按本腿目标（下一站）走。
+    destSlug: destination.slug,
+    destName: destination.name,
+    destSource: destination.source,
+    via,
     paused: telemetry?.paused === true,
     shown: state.gameShown !== false,
     navigationDistance: finite(telemetry?.navigationDistance),

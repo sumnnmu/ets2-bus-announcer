@@ -124,6 +124,7 @@ class FakeAudio {
     this.src = src;
     this.volume = 1;
     this.paused = false;
+    this.ended = false;
     FakeAudio.instances.push(this);
   }
   play() {
@@ -430,14 +431,54 @@ assert.ok(removed.includes('wp-coach-until'), '卸载要撤掉"我们在说话"�
   assert.equal(clip.plays, 1, '暂挂期间不重复起播');
 
   otherSpeaking = false;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(clip.paused, true, '句间短空隙（<500 ms）不立刻续播，避免碎片音');
+  assert.equal(clip.plays, 1, '短空隙没有重新起播');
+  otherSpeaking = true;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(clip.paused, true, '百步又开口，保持暂挂');
+  otherSpeaking = false;
   await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(clip.paused, false, '百步收口 → 续播');
+  assert.equal(clip.paused, true, '安静未满 500 ms 仍不续播');
+  assert.equal(clip.plays, 1, '未满迟滞不重新起播');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(clip.paused, false, '连续安静满 500 ms 后 → 续播');
   assert.equal(clip.plays, 2, '只续播一次（不能每 120 ms 重复 play）');
 
   clip.onended?.();
   await playing;
   assert.ok(logs.some((line) => line.includes('让位：百步开口')), '暂挂要留日志');
   assert.ok(logs.some((line) => line.includes('让位结束')), '续播要留日志');
+  assert.equal(logs.filter((line) => line.includes('让位结束')).length, 1, '迟滞期间只续播一次');
+  FakeAudio.autoEnd = true;
+}
+
+// 片段已自然播完（onended 还没回调）时百步开口：不能再 pause 记一行「让位」，
+// 否则下一片段开头又记一次，日志连着两行「让位」却没有「让位结束」（实机 12-23 12:23:42-43）
+{
+  const { createAudio } = await import('../audio.js');
+  FakeAudio.autoEnd = false;
+  const logs = [];
+  const audioEnded = createAudio(
+    { asset: (p) => p, log: (line) => logs.push(line), duck: () => {} },
+    { log: (line) => logs.push(line), duckMusic: false },
+  );
+  let otherSpeaking = false;
+  const beforeCount = FakeAudio.instances.length;
+  const playing = audioEnded.playSequence(['audio/parts/next.before.ogg'], {
+    gap: 0,
+    shouldPause: () => otherSpeaking,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const clip = FakeAudio.instances[beforeCount];
+  assert.ok(clip, '应创建音频元素');
+  clip.ended = true; // 自然播完，onended 尚未回调
+  otherSpeaking = true;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.ok(!logs.some((line) => line.includes('让位：百步开口')), '已播完的片段不应再记让位');
+  clip.onended?.();
+  await playing;
+  assert.ok(!logs.some((line) => line.includes('让位结束')), '没有暂挂就不该有让位结束');
   FakeAudio.autoEnd = true;
 }
 
@@ -555,6 +596,37 @@ assert.ok(removed.includes('wp-coach-until'), '卸载要撤掉"我们在说话"�
   teardown();
 }
 
+// voiceYield=always + 百步在跑且语音开着：让路日志只打一行边沿，不重复打「让路：」
+{
+  storage.set('westplay.plugins.baibu.settings', JSON.stringify({ voice: true }));
+  storage.delete('wp-voice-busy');
+  storage.set(
+    'baibu-cluster',
+    JSON.stringify({
+      at: Date.now(),
+      towards: 'A1',
+      distance: 500,
+      speed: 50,
+      route: true,
+      turn: 'right',
+      change: null,
+      junction: { key: 'j1' },
+    }),
+  );
+  const host4 = makeHost();
+  host4.settings.set('voiceYield', 'always');
+  const teardown = mod.activate(host4);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(
+    host4.logs.filter((line) => line.includes('让路开始 · always')).length,
+    1,
+    'always 模式让路只打一行边沿日志',
+  );
+  assert.ok(!host4.logs.some((line) => line.includes('让路：')), '不再重复打「让路：原因」');
+  teardown();
+  storage.delete('baibu-cluster');
+}
+
 // 自定义语音包：插件目录 custom/ 下的同名片段优先播放，没有的片段回退内置
 {
   const { createAudio } = await import('../audio.js');
@@ -639,6 +711,201 @@ assert.ok(removed.includes('wp-coach-until'), '卸载要撤掉"我们在说话"�
 
   unmount2();
   teardown();
+  storage.delete('westplay.plugins.baibu.settings');
+}
+
+// 路线短暂清空宽限：重算路线时空 1~2 帧不能当成行程结束，不能重播欢迎语；超时才收口。
+{
+  FakeAudio.autoEnd = true;
+  const hostGap = makeHost();
+  hostGap.settings.set('welcome', true);
+  const s0 = makeState();
+  s0.route = { ...s0.route, id: '' };
+  hostGap.store.state = s0;
+  const teardown = mod.activate(hostGap, { tripGapMs: 600 });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  const welcomeCount = () => hostGap.logs.filter((line) => line.includes('播报 welcome')).length;
+  assert.equal(welcomeCount(), 1, '开单欢迎语先播一次');
+
+  // 宿主重算路线：route 短暂为 null（约 0.3 秒），随后回来的是同一单同一段的新几何。
+  hostGap.store.set({ ...s0, route: null });
+  await new Promise((resolve) => setTimeout(resolve, 320));
+  hostGap.store.set({
+    ...s0,
+    route: {
+      ...s0.route,
+      nodes: [
+        { position: [5, 0], forward: [1, 0] },
+        { position: [100, 0], forward: [1, 0] },
+        { position: [200, 0], forward: [1, 0] },
+        { position: [300, 0], forward: [1, 0] },
+      ],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.ok(!hostGap.logs.some((line) => line.includes('行程结束')), '短暂空档不记行程结束');
+  assert.equal(welcomeCount(), 1, '同一单重算路线不重播欢迎语');
+
+  // 路线真的没了：空档超过宽限后才收口「行程结束」。
+  hostGap.store.set({ ...s0, route: null });
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.ok(hostGap.logs.some((line) => line.includes('行程结束')), '空档超时后仍要按行程结束收口');
+  teardown();
+}
+
+// 段信息晚到（段=0/0 补全成 1/1）不是换单：不能记「行程结束」、不能重播欢迎语（实机 12-23 11:34:36）
+{
+  FakeAudio.autoEnd = true;
+  storage.delete('wp-voice-busy');
+  storage.delete('baibu-cluster');
+  storage.delete('westplay.plugins.baibu.settings');
+  const hostRefine = makeHost();
+  hostRefine.settings.set('welcome', true);
+  const base = makeState();
+  const initial = {
+    ...base,
+    schedule: null,
+    route: {
+      ...base.route,
+      // 实机客运单 route.id 常为空串，欢迎语按 站数|段数 认单
+      id: '',
+      // 站节点放在 olhao 坐标附近，schedule 缺失时走坐标表兜底也能立刻出站名
+      nodes: [
+        { position: [-88781, 62866], forward: [1, 0] },
+        { position: [-88761, 62866], forward: [1, 0] },
+        { position: [-88741, 62866], forward: [1, 0] },
+        { position: [-88721, 62866], forward: [1, 0] },
+      ],
+    },
+  };
+  hostRefine.store.state = initial;
+  const teardown = mod.activate(hostRefine, { tripGapMs: 600 });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const welcomeCount = () => hostRefine.logs.filter((line) => line.includes('播报 welcome')).length;
+  assert.equal(welcomeCount(), 1, '段信息未知时先播一次欢迎语');
+  hostRefine.store.set({
+    ...initial,
+    coach: { currentStage: 0, stageCount: 1, coachStops: [2, 3] },
+    schedule: {
+      stages: [
+        {
+          source: 'bus_stop.city.faro',
+          sourceName: '法鲁',
+          target: 'bus_stop.city.olhao',
+          targetName: '奥良',
+        },
+      ],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.ok(!hostRefine.logs.some((line) => line.includes('行程结束')), '段信息补全不能当成行程结束');
+  assert.equal(welcomeCount(), 1, '段信息补全不能重播欢迎语');
+  assert.ok(
+    hostRefine.logs.some((line) => line.includes('欢迎语 同单换路线不重播')),
+    '段信息补全应按同一单处理',
+  );
+  teardown();
+}
+
+// 同一订单换段（1/2 → 2/2）不是新行程：不能记「行程结束」、不能重播欢迎语，
+// 换段瞬间旧路线的 0 m 残影要挂起（实机 12-23 13:01:39）
+{
+  FakeAudio.autoEnd = true;
+  storage.delete('wp-voice-busy');
+  storage.delete('baibu-cluster');
+  storage.delete('westplay.plugins.baibu.settings');
+  const hostLeg = makeHost();
+  hostLeg.settings.set('welcome', true);
+  const base = makeState();
+  const legState = (overrides = {}) => ({
+    ...base,
+    route: {
+      ...base.route,
+      // 实机客运单 route.id 常为空串，欢迎语按 站数|段数 认单
+      id: '',
+      coachStops: [2, 3],
+    },
+    coach: { currentStage: 0, stageCount: 2, coachStops: [2, 3] },
+    schedule: {
+      stages: [
+        { source: 'bus_stop.city.algeciras', sourceName: '阿尔赫西拉斯', target: 'bus_stop.city.olhao', targetName: '奥良' },
+        { source: 'bus_stop.city.olhao', sourceName: '奥良', target: 'bus_stop.city.algeciras', targetName: '阿尔赫西拉斯' },
+      ],
+    },
+    ...overrides,
+  });
+  const first = legState();
+  hostLeg.store.state = first;
+  const teardown = mod.activate(hostLeg, { tripGapMs: 600 });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  const welcomeCount = () => hostLeg.logs.filter((line) => line.includes('播报 welcome')).length;
+  assert.equal(welcomeCount(), 1, '第一段开单欢迎语先播一次');
+
+  // 到站换段：宿主先推进段号到 2/2，route 还是上一段旧路线且已走到末节点（0 m 残影）
+  hostLeg.store.set(legState({ coach: { currentStage: 1, stageCount: 2, coachStops: [2, 3] }, routeNext: 3 }));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.ok(
+    hostLeg.logs.some((line) => line.includes('换段等新路线') && line.includes('段=2/2')),
+    '换段瞬间旧路线 0 m 残影要挂起等新路线',
+  );
+  assert.ok(!hostLeg.logs.some((line) => line.includes('行程结束')), '同一单换段不能记行程结束');
+  assert.ok(!hostLeg.logs.some((line) => line.includes('播报 finish') || line.includes('播报 arrive')), '旧路线 0 m 残影不能误播到站');
+
+  // 新路线下发：仍按同一单处理，不重播欢迎语
+  hostLeg.store.set(
+    legState({
+      coach: { currentStage: 1, stageCount: 2, coachStops: [2, 3] },
+      route: {
+        ...first.route,
+        nodes: [
+          { position: [1000, 0], forward: [1, 0] },
+          { position: [1100, 0], forward: [1, 0] },
+          { position: [1200, 0], forward: [1, 0] },
+          { position: [1300, 0], forward: [1, 0] },
+        ],
+        distances: [20000, 15000, 8000, 0],
+      },
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  assert.ok(hostLeg.logs.some((line) => line.includes('换段新路线已到')), '新路线到了要恢复判定');
+  assert.ok(!hostLeg.logs.some((line) => line.includes('行程结束')), '换段后也不能记行程结束');
+  assert.equal(welcomeCount(), 1, '欢迎语整单只播一次，换段不重播');
+  teardown();
+}
+
+// 百步协作掉线：信号一直缺失期间只记一行「信号中断」，不能每 250 ms 刷屏（实机 12-23 11:31:57）
+{
+  storage.delete('baibu-cluster');
+  storage.set('westplay.plugins.baibu.settings', JSON.stringify({ voice: false }));
+  const freshBusy = () => JSON.stringify({ v: 1, at: Date.now(), busy: false, playing: false, queued: 0 });
+  storage.set('wp-voice-busy', freshBusy());
+  const hostLost = makeHost();
+  const teardown = mod.activate(hostLost, { coopCheckMs: 0 });
+  const tickNow = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    hostLost.store.set({ ...hostLost.store.state });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  };
+  assert.ok(hostLost.logs.some((line) => line.includes('百步协作 已启用（事实信号）')), '初始应判为已启用');
+  storage.delete('wp-voice-busy');
+  await tickNow();
+  await tickNow();
+  await tickNow();
+  assert.equal(
+    hostLost.logs.filter((line) => line.includes('百步协作 信号中断 · 退回预测')).length,
+    1,
+    '掉线期间状态没变只记一行，不按 tick 重复',
+  );
+  storage.set('wp-voice-busy', freshBusy());
+  await tickNow();
+  assert.equal(
+    hostLost.logs.filter((line) => line.includes('百步协作 已启用（事实信号）')).length,
+    2,
+    '信号恢复再记一行已启用',
+  );
+  teardown();
+  storage.delete('wp-voice-busy');
   storage.delete('westplay.plugins.baibu.settings');
 }
 

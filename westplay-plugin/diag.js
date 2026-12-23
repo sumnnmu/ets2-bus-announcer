@@ -19,6 +19,8 @@ import { tripKeyOf } from './trip.js';
  *   mapCurrent?: () => any,
  *   cabinStore?: () => any,
  *   verbose?: boolean,
+ *   now?: () => number,
+ *   settleMs?: number,
  * }} [options]
  */
 export function createTripDiag(options = {}) {
@@ -26,10 +28,15 @@ export function createTripDiag(options = {}) {
   const map = options.map;
   const mapCurrent = options.mapCurrent ?? (() => undefined);
   const cabinStore = options.cabinStore ?? (() => undefined);
+  const now = options.now ?? (() => Date.now());
   const verbose = options.verbose === true;
+  /** 完整字段 dump 要等行程稳定这么久再打：换单交接瞬间旧路线+新 coach 会闪出一个假行程（约 0.3 s）。 */
+  const settleMs = Number.isFinite(Number(options.settleMs)) ? Math.max(0, Number(options.settleMs)) : 600;
   let diagKey = '';
-  /** 本次启动是否已经打过一次完整字段 dump。 */
-  let dumped = false;
+  /** 当前行程首次出现的时间，用来等它稳定。 */
+  let seenAt = 0;
+  /** 本次启动已经为哪一单打过完整字段 dump。 */
+  let dumpedKey = '';
   /**
    * 日志里截断显示值，避免长数组/对象刷屏。
    * @param {any} v
@@ -53,19 +60,23 @@ export function createTripDiag(options = {}) {
       return;
     }
     const key = tripKeyOf(trip);
-    if (key === diagKey) return;
-    diagKey = key;
-    log(
-      `行程 route=${trip.routeId || '-'} 站=${trip.stopCount}(${trip.stopsSource}) 段=${trip.stageIndex + 1}/${
-        trip.stageCount
-      } 站名=${trip.slug || '(无)'}(${trip.name || '-'}) 距=${Math.round(trip.metres)}m(${trip.metresSource})${
-        trip.fallback ? ' fallback' : ''
-      }`,
-    );
+    if (key !== diagKey) {
+      diagKey = key;
+      seenAt = now();
+      log(
+        `行程 route=${trip.routeId || '-'} 站=${trip.stopCount}(${trip.stopsSource}) 段=${trip.stageIndex + 1}/${
+          trip.stageCount
+        } 站名=${trip.slug || '(无)'}(${trip.name || '-'}) 距=${Math.round(trip.metres)}m(${trip.metresSource})${
+          trip.fallback ? ' fallback' : ''
+        }`,
+      );
+    }
+    if (key === dumpedKey) return;
     // 完整字段 dump：默认只在本次启动的第一单打一次，避免长时间运行日志随行程数增长；
     // 调试开关打开（verbose）时每单都打。
-    if (!verbose && dumped) return;
-    dumped = true;
+    if (!verbose && dumpedKey) return;
+    if (now() - seenAt < settleMs) return;
+    dumpedKey = key;
     // 只随行程变化打一次：宿主到底给了哪些可能藏站表的字段。
     // 这样下次"站=1 兜底"时能一眼分清是数据本来没有，还是我们找错了地方。
     const route = state?.route ?? {};

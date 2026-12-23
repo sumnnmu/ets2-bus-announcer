@@ -7,7 +7,9 @@
  *   1. 优先：宿主地图画出的路线折线 `routeShown`（span 点集的原始米数，天然按区域）。
  *      车当前位置沿折线 `locate`，下一站节点沿折线 `alongOf`，两者差值 = 真实剩余米数。
  *   2. 拿不到折线时：行驶中实测的比例（导航剩余米数的减少量 ÷ 车实际移动的几何米数）。
- *      实测比例按粗粒度区域（COORD_CELL）存进宿主 storage，下次在同一区域冷启动直接沿用
+ *      实测比例只属于当前这条路线的路况，换路线时重置，避免把城内实测的 ~3 倍比例
+ *      拿来乘下一段 400 km 的城际路线（实机 12-22 20:12: 130799m 假距离，0.3 s 后才被轨迹纠正）。
+ *      实测比例按区域格存进宿主 storage，同区域冷启动直接沿用
  *      （英国 15、城市 3 这类非默认区域不用再等行驶约 40 m 才准）；一有本路线的新实测就立刻替换。
  *   3. 还没有实测比例：地图数据的 `scale`（地图页开过时）→ 区域记忆 → 默认比例 19
  *      （宿主持有 api.map 但地图页没开过时，与百步同一口径）。
@@ -16,6 +18,8 @@
  * 只影响距离/剩余时间/到站阈值；站表、站名、班次、去重逻辑都不动。
  */
 
+import { routeKeyOf } from './trip.js';
+
 const SCALE_MIN = 1.5;
 const SCALE_MAX = 40;
 const DEFAULT_SCALE = 19;
@@ -23,10 +27,12 @@ const CELL = 250;
 const MOVE_SAMPLE_M = 40;
 const LOCATE_LIMIT_M = 25;
 const ALONG_LIMIT_M = 40;
-/** 区域记忆的粗粒度网格（游戏坐标 ≈ 真实米，100 km 一格）与最多保留的区域数。 */
-const COORD_CELL = 100000;
-const MAX_SAVED_CELLS = 24;
+/** 区域记忆网格：游戏坐标 ≈ 真实米，10 km 一格（城内 3 与城外 19 不再挤在同一格互相覆盖），最多 64 格。 */
+const COORD_CELL = 10000;
+const MAX_SAVED_CELLS = 64;
 const SAVED_KEY = 'realScale';
+/** 区域记忆结构版本：v2 起改为 10 km 格；旧的 100 km 格（v1）不再读取，避免旧城内比例污染。 */
+const SAVED_VERSION = 2;
 
 /** @param {unknown} value */
 function finite(value) {
@@ -194,17 +200,21 @@ export function createRealDistance(options = {}) {
   let track = null;
   /** @type {any} */
   let trackSpans = null;
-  let trackLogKey = '';
-  /** 行驶实测的"游戏米 / 几何米"比例（EMA）。 */
+  /** 上次记录「真实公里 轨迹」时的长度 / 段数：按 ±100 m 迟滞去重，不因桶边界抖动刷屏。 */
+  let trackLoggedLen = -1;
+  let trackLoggedSpans = -1;
+  /** 行驶实测的"游戏米 / 几何米"比例（EMA），只对当前路线有效；换路线时清零。 */
   let scale = 0;
   /** @type {{x: number, z: number, nav: number} | null} */
   let scaleFrom = null;
   let scaleRoute = '';
+  /** 换路线后的首帧不读区域记忆（避免城内格 3 被用到出城长路线），等新路线实测或轨迹。 */
+  let skipSaved = false;
   let lastSource = 'game';
   /** 最近一次读到的车坐标：查区域记忆比例用。 */
   let lastX = /** @type {number | null} */ (null);
   let lastZ = /** @type {number | null} */ (null);
-  /** 区域记忆：粗粒度坐标格 → 上次在该区域实测到的比例（按最近使用排序）。 */
+  /** 区域记忆：10 km 坐标格 → 上次在该区域实测到的比例（按最近使用排序）。 */
   /** @type {Record<string, number>} */
   const savedCells = {};
   let savedLoaded = false;
@@ -220,7 +230,8 @@ export function createRealDistance(options = {}) {
     savedLoaded = true;
     try {
       const raw = storage?.get?.(SAVED_KEY, null);
-      const cells = raw && typeof raw === 'object' ? /** @type {any} */ (raw).cells : null;
+      if (!raw || typeof raw !== 'object' || /** @type {any} */ (raw).v !== SAVED_VERSION) return;
+      const cells = /** @type {any} */ (raw).cells;
       if (!cells || typeof cells !== 'object') return;
       for (const [key, value] of Object.entries(cells)) {
         const n = Number(value);
@@ -245,7 +256,7 @@ export function createRealDistance(options = {}) {
       if (oldest !== undefined) delete savedCells[oldest];
     }
     try {
-      storage.set?.(SAVED_KEY, { v: 1, cells: { ...savedCells } });
+      storage.set?.(SAVED_KEY, { v: SAVED_VERSION, cells: { ...savedCells } });
     } catch {
       /* 存不下只是下次重新测 */
     }
@@ -277,17 +288,32 @@ export function createRealDistance(options = {}) {
       track = createTrack(spans);
       trackSpans = spans;
       if (track.length > 0) {
-        const key = `${route?.id ?? ''}|${spans.length}|${Math.round(track.length)}`;
-        if (key !== trackLogKey) {
-          trackLogKey = key;
+        // 长度按 ±100 m 迟滞去重：宿主重算 routeShown 时同一路线会在 16274↔16340 m、
+        // 10244↔10273 m 之间抖动（且 route.id 可能从 0 变成空串），按米取整或按桶取整
+        // 都会在边界上连打多行（实机 12-23 11:32:01-02、12:32:13-15）。
+        const changed =
+          trackLoggedLen < 0 ||
+          spans.length !== trackLoggedSpans ||
+          Math.abs(track.length - trackLoggedLen) >= 100;
+        if (changed) {
+          trackLoggedLen = track.length;
+          trackLoggedSpans = spans.length;
           log(`真实公里 轨迹 ${Math.round(track.length)}m · ${spans.length} 段`);
         }
       }
     }
 
     const telemetry = state?.telemetry;
-    const routeKey = route ? String(route.id ?? 'route') : '';
+    // 路线指纹必须含几何：多段班次 / 重算路线的 route.id 常为空串，只看 id 会以为没换路线。
+    const routeKey = route ? routeKeyOf(route) : '';
     if (routeKey !== scaleRoute) {
+      if (scaleRoute) {
+        // 换路线（换段 / 重算 / 换单）：上一条路线的实测比例只属于当时的路况，
+        // 不能直接拿来乘新路线的整段长度；同时先不读区域记忆，等新路线轨迹或新样本。
+        scale = 0;
+        fromSaved = false;
+        skipSaved = true;
+      }
       scaleRoute = routeKey;
       scaleFrom = null;
     }
@@ -313,6 +339,7 @@ export function createRealDistance(options = {}) {
             } else {
               scale = scale ? scale * 0.7 + ratio * 0.3 : ratio;
             }
+            skipSaved = false;
             saveCell(cellOf(tx, tz), scale);
           }
           scaleFrom = { x: tx, z: tz, nav };
@@ -333,7 +360,7 @@ export function createRealDistance(options = {}) {
     const map = mapNow();
     const mapScale = finite(Number(map?.data?.scale));
     if (mapScale !== null && mapScale > SCALE_MIN) return { value: mapScale, source: 'map' };
-    if (lastX !== null && lastZ !== null) {
+    if (lastX !== null && lastZ !== null && !skipSaved) {
       loadSaved();
       const cell = cellOf(lastX, lastZ);
       const saved = savedCells[cell];

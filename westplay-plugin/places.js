@@ -234,46 +234,181 @@ export function createStopFallback({ cities, placeNames, log = () => {} }) {
   let placeHit = null;
   /** 查过且确定没得查了（城市表命中，或地图数据已就绪），避免每 tick 白扫。 */
   let placeTried = false;
+  /** 整条线路终点（欢迎语目的地）的兜底缓存：按路线指纹换键。 */
+  let destKey = '';
+  /** @type {{slug: string, name: string} | null} */
+  let destHit = null;
+  let destTried = false;
+  /** 途经站兜底缓存：按路线指纹换键，结果数组（含节点序）。 */
+  let viaKey = '';
+  /** @type {{slug: string, name: string, stopNode: number | null, source: string}[] | null} */
+  let viaHit = null;
+  let viaTried = false;
+  let viaLogged = '';
+
+  /**
+   * 给 trip.destSlug 补名：宿主没下发 schedule.stages 时，整条线路的终点取路线末端节点坐标。
+   * 实机 12-22 19:28：3 段班次（特雷勒堡→哥本哈根→欧登塞→不莱梅）schedule 为空，
+   * 欢迎语只能看到首站节点（哥本哈根），必须用路线末端的坐标反查最终目的地（不莱梅）。
+   * @param {any} state
+   * @param {NonNullable<ReturnType<import('./trip.js').readTrip>>} trip
+   */
+  function applyDestination(state, trip) {
+    if (trip.destSlug) return;
+    const nodes = state?.route?.nodes;
+    const pos = Array.isArray(nodes) && nodes.length > 0 ? nodes[nodes.length - 1]?.position : null;
+    if (!Array.isArray(pos) || pos.length < 2) return;
+    const key = `${trip.routeId}|${trip.routeKey ?? ''}`;
+    if (key !== destKey) {
+      destKey = key;
+      destHit = null;
+      destTried = false;
+    }
+    if (!destHit && !destTried) {
+      const px = Number(pos[0]);
+      const pz = Number(pos.length >= 3 ? pos[2] : pos[1]);
+      if (Number.isFinite(px) && Number.isFinite(pz)) {
+        const city = cities.nearest(px, pz);
+        const shown = placeNames.nearestCity(px, pz, 3000);
+        const slug = city?.slug || slugify(shown);
+        if (slug || shown) {
+          destHit = { slug: slug || '', name: shown || '' };
+          log(
+            `终点兜底 城市=${slug || '(无)'} 显示=${shown || '-'} 距=${city ? `${city.metres}m` : '-'}（坐标表 ${cities.map} / ${
+              cities.count
+            } 城）`,
+          );
+        }
+        if (city || placeNames.ready) destTried = true;
+      }
+    }
+    if (destHit) {
+      if (destHit.slug) trip.destSlug = destHit.slug;
+      if (destHit.name) trip.destName = destHit.name;
+      trip.destSource = 'map';
+    }
+  }
+
+  /**
+   * 给 trip.via 的中间节点补名（宿主没下发 schedule.stages 时）：
+   * 用 route.coachStops 里各中间站节点的坐标查城市，顺序按行车方向；
+   * 查不到名字、与终点同名或重复的站剔除（欢迎语"途经 A、B"只说确定的站）。
+   * @param {any} state
+   * @param {NonNullable<ReturnType<import('./trip.js').readTrip>>} trip
+   */
+  function applyVia(state, trip) {
+    if (!Array.isArray(trip.via) || trip.via.length === 0) {
+      trip.via = [];
+      return;
+    }
+    const hasRaw = trip.via.some((entry) => entry && entry.source === 'none' && !entry.slug);
+    /** @type {{slug: string, name: string, stopNode: number | null, source: string}[]} */
+    let resolved = trip.via;
+    if (hasRaw) {
+      const key = `${trip.routeId}|${trip.routeKey ?? ''}`;
+      if (key !== viaKey) {
+        viaKey = key;
+        viaHit = null;
+        viaTried = false;
+        viaLogged = '';
+      }
+      if (!viaHit && !viaTried) {
+        const nodes = state?.route?.nodes;
+        /** @type {{slug: string, name: string, stopNode: number | null, source: string}[]} */
+        const out = [];
+        let settled = true;
+        let mapped = false;
+        for (const entry of trip.via) {
+          if (!entry) continue;
+          if (entry.source !== 'none' && entry.slug) {
+            out.push(entry);
+            continue;
+          }
+          const pos = Array.isArray(nodes) && typeof entry.stopNode === 'number' ? nodes[entry.stopNode]?.position : null;
+          if (!Array.isArray(pos) || pos.length < 2) continue;
+          const px = Number(pos[0]);
+          const pz = Number(pos.length >= 3 ? pos[2] : pos[1]);
+          if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
+          const city = cities.nearest(px, pz);
+          const shown = placeNames.nearestCity(px, pz, 3000);
+          const slug = city?.slug || slugify(shown);
+          if (slug) {
+            mapped = true;
+            out.push({ slug, name: shown || slug, stopNode: entry.stopNode, source: 'map' });
+          } else if (!city && !placeNames.ready) {
+            settled = false;
+          }
+        }
+        if (settled) {
+          viaHit = out;
+          viaTried = true;
+          if (mapped) {
+            const text = out.map((entry) => `${entry.name}(${entry.slug})`).join('、');
+            if (text !== viaLogged) {
+              viaLogged = text;
+              log(`途经兜底 站=${text}`);
+            }
+          }
+        }
+        resolved = out;
+      } else {
+        resolved = viaHit || trip.via;
+      }
+    }
+    /** @type {Set<string>} */
+    const seen = new Set();
+    trip.via = resolved.filter((entry) => {
+      if (!entry || !entry.slug || !/^[a-z0-9_-]+$/.test(entry.slug)) return false;
+      if (trip.destSlug && entry.slug === trip.destSlug) return false;
+      if (seen.has(entry.slug)) return false;
+      seen.add(entry.slug);
+      return true;
+    });
+  }
 
   /**
    * @param {any} state
    * @param {ReturnType<typeof import('./trip.js').readTrip>} trip
    */
   return function apply(state, trip) {
-    if (!trip || trip.slug) return;
-    const pos = state?.route?.nodes?.[trip.stopNode]?.position;
-    const key = `${trip.routeId}|${trip.routeKey ?? ''}|${trip.stopNode}`;
-    if (key !== placeKey) {
-      placeKey = key;
-      placeHit = null;
-      placeTried = false;
-    }
-    if (!placeHit && !placeTried && Array.isArray(pos) && pos.length >= 2) {
-      // SCS 的 position 可能是 [x, y, z]（y 是高度），也可能已经是 [x, z]。
-      const px = Number(pos[0]);
-      const pz = Number(pos.length >= 3 ? pos[2] : pos[1]);
-      if (Number.isFinite(px) && Number.isFinite(pz)) {
-        // 1) 坐标表：拿到的是音频 slug（gijon），与游戏坐标同源，不看游戏语言
-        const city = cities.nearest(px, pz);
-        // 2) 地图 places：只用来补"给人看的中文名"（希洪）；英文游戏时它也能当 slug 来源
-        const shown = placeNames.nearestCity(px, pz);
-        const slug = city?.slug || slugify(shown);
-        if (slug || shown) {
-          placeHit = { slug: slug || '', name: shown || '', metres: city?.metres ?? null };
-          log(
-            `站名兜底 城市=${slug || '(无)'} 显示=${shown || '-'} 距=${
-              city ? `${city.metres}m` : '-'
-            }（坐标表 ${cities.map} / ${cities.count} 城）`,
-          );
+    if (!trip) return;
+    if (!trip.slug) {
+      const pos = state?.route?.nodes?.[trip.stopNode]?.position;
+      const key = `${trip.routeId}|${trip.routeKey ?? ''}|${trip.stopNode}`;
+      if (key !== placeKey) {
+        placeKey = key;
+        placeHit = null;
+        placeTried = false;
+      }
+      if (!placeHit && !placeTried && Array.isArray(pos) && pos.length >= 2) {
+        // SCS 的 position 可能是 [x, y, z]（y 是高度），也可能已经是 [x, z]。
+        const px = Number(pos[0]);
+        const pz = Number(pos.length >= 3 ? pos[2] : pos[1]);
+        if (Number.isFinite(px) && Number.isFinite(pz)) {
+          // 1) 坐标表：拿到的是音频 slug（gijon），与游戏坐标同源，不看游戏语言
+          const city = cities.nearest(px, pz);
+          // 2) 地图 places：只用来补"给人看的中文名"（希洪）；英文游戏时它也能当 slug 来源
+          const shown = placeNames.nearestCity(px, pz);
+          const slug = city?.slug || slugify(shown);
+          if (slug || shown) {
+            placeHit = { slug: slug || '', name: shown || '', metres: city?.metres ?? null };
+            log(
+              `站名兜底 城市=${slug || '(无)'} 显示=${shown || '-'} 距=${
+                city ? `${city.metres}m` : '-'
+              }（坐标表 ${cities.map} / ${cities.count} 城）`,
+            );
+          }
+          // 城市表命中 → 定案；没命中但有地图数据 → 也算查过（中文名救不了 slug，别每 tick 重扫）
+          if (city || placeNames.ready) placeTried = true;
         }
-        // 城市表命中 → 定案；没命中但有地图数据 → 也算查过（中文名救不了 slug，别每 tick 重扫）
-        if (city || placeNames.ready) placeTried = true;
+      }
+      if (placeHit) {
+        trip.slug = placeHit.slug;
+        if (placeHit.name) trip.name = placeHit.name;
+        trip.nameSource = 'map';
       }
     }
-    if (placeHit) {
-      trip.slug = placeHit.slug;
-      if (placeHit.name) trip.name = placeHit.name;
-      trip.nameSource = 'map';
-    }
+    applyDestination(state, trip);
+    applyVia(state, trip);
   };
 }

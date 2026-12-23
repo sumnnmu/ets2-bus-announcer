@@ -1,6 +1,6 @@
 # 欧卡2客运报站（CoachAnnouncer）
 
-欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.8.3）：
+欧洲卡车模拟 2（ETS2）客运任务的报站工具。当前主线是 **WestPlay 车机插件「客运报站」**（v1.8.13）：
 不修改游戏文件，在 WestPlay 车机上显示下一站、剩余距离和班次进度，并在合适的时机语音报站；可与百步地图协作，没装百步也能独立运行。
 
 适配基准：**WestPlay CN Vision 3.1.0**（Windows x64，ETS2 1.62 / Coaches DLC）。WestPlay 本体请从 [LucianLuu/WestPlay-CN-Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 下载。
@@ -33,23 +33,23 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.8.3），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
-| `CoachAnnouncer-Setup-v1.8.3.exe`（Release 包内） | 单文件安装器（Node SEA，内嵌插件文件与图形安装界面；免 Node.js，安装与 `patch` 子命令一体） |
+| `westplay-plugin/` | **当前主线**：WestPlay 车机插件（v1.8.13），含源码、`audio/` 语音素材、`ui/` 界面、`tools/` 脚本、测试 |
+| `CoachAnnouncer-Setup-v1.8.13.exe`（Release 包内） | 单文件安装器（Node SEA，内嵌插件文件与图形安装界面；免 Node.js，安装与 `patch` 子命令一体） |
 | `install.cmd` | 脚本版一键安装（需要 Node.js）：定位 WestPlay、复制插件、登记 `plugins.json`、检测到百步时自动打协作补丁 |
-| `patch-baibu.cmd` | 给百步地图打/还原协作补丁（语音协作 + 真实公里数 HUD）；同目录有 `CoachAnnouncer-Setup-v1.8.3.exe` 时自动转交 `CoachAnnouncer-Setup-v1.8.3.exe patch` |
+| `patch-baibu.cmd` | 给百步地图打/还原协作补丁（语音协作 + 真实公里数 HUD）；同目录有 `CoachAnnouncer-Setup-v1.8.13.exe` 时自动转交 `CoachAnnouncer-Setup-v1.8.13.exe patch` |
 | `docs/screenshots/` | README 展示用界面截图（主界面、即将到站、设置面板） |
 | `source/CoachAnnouncer/` | 旧版 0.7.3 游戏内 C++ 插件源码（SPF 框架，存档） |
 | `INSTALL-ZH.txt`、`Uninstall-CoachAnnouncer.cmd` | 旧版 0.7.3 的安装/卸载说明 |
 | `PLAN-*.md` | 插件重构规划与设计记录 |
 
-Release 资产只提供单文件安装器 `CoachAnnouncer-Setup-v1.8.3.exe`：已内嵌当前 WestPlay 插件及其安装/补丁逻辑，不含旧版 C++ 源码；源码可在 GitHub 页面下载 zip / tar.gz。
+Release 资产只提供单文件安装器 `CoachAnnouncer-Setup-v1.8.13.exe`：已内嵌当前 WestPlay 插件及其安装/补丁逻辑，不含旧版 C++ 源码；源码可在 GitHub 页面下载 zip / tar.gz。
 
 ## 安装（WestPlay 插件）
 
-需要：已安装 [WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 3.1.0 或更新版本（车机）、Windows 10/11 x64。使用 `CoachAnnouncer-Setup-v1.8.3.exe` 时不需要 Node.js；从源码目录用 `install.cmd` 安装时需要 [Node.js](https://nodejs.org/)。
+需要：已安装 [WestPlay CN Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 3.1.0 或更新版本（车机）、Windows 10/11 x64。使用 `CoachAnnouncer-Setup-v1.8.13.exe` 时不需要 Node.js；从源码目录用 `install.cmd` 安装时需要 [Node.js](https://nodejs.org/)。
 
-1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 **`CoachAnnouncer-Setup-v1.8.3.exe`**（单个 exe，无需解压、无需 zip、无需 Node.js）。
-2. **双击 `CoachAnnouncer-Setup-v1.8.3.exe`**（单文件，已内嵌插件全部运行时文件与安装/补丁逻辑，不需要源码目录、不需要解压、不需要另装 Node.js）。双击后弹出深色车机风格的图形安装界面，卡片里显示 WestPlay 目录与版本、游戏运行状态和百步地图状态（找不到 WestPlay 时点「更改」选择目录），流程用站点线路图展示，点「安装」后自动：
+1. 从 [Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases) 下载 **`CoachAnnouncer-Setup-v1.8.13.exe`**（单个 exe，无需解压、无需 zip、无需 Node.js）。
+2. **双击 `CoachAnnouncer-Setup-v1.8.13.exe`**（单文件，已内嵌插件全部运行时文件与安装/补丁逻辑，不需要源码目录、不需要解压、不需要另装 Node.js）。双击后弹出深色车机风格的图形安装界面，卡片里显示 WestPlay 目录与版本、游戏运行状态和百步地图状态（找不到 WestPlay 时点「更改」选择目录），流程用站点线路图展示，点「安装」后自动：
    - 定位 WestPlay 安装目录（`--dir` / 环境变量 `WESTPLAY_DIR` / 注册表 / 常见路径）；
    - 把内嵌插件复制到 `<WestPlay 安装目录>\ui\plugins\coachannouncer`（覆盖升级）；
    - 把 `coachannouncer` 登记进 `plugins.json`（幂等，首次改动前备份为 `plugins.json.bak-coach`）；
@@ -59,25 +59,25 @@ Release 资产只提供单文件安装器 `CoachAnnouncer-Setup-v1.8.3.exe`：�
    图形界面上会逐步显示安装进度与结果，失败时给出原因并可重试或返回。命令行参数与脚本版相同（带参数运行时仍是命令行流程，不弹图形界面）：
 
    ```powershell
-   .\CoachAnnouncer-Setup-v1.8.3.exe --dir "<WestPlay 安装目录>"
-   .\CoachAnnouncer-Setup-v1.8.3.exe --dry-run     # 只显示将做什么，不写任何文件
-   .\CoachAnnouncer-Setup-v1.8.3.exe --no-baibu    # 跳过百步补丁
-   .\CoachAnnouncer-Setup-v1.8.3.exe --plugins "<WestPlay 安装目录>\ui\plugins"
+   .\CoachAnnouncer-Setup-v1.8.13.exe --dir "<WestPlay 安装目录>"
+   .\CoachAnnouncer-Setup-v1.8.13.exe --dry-run     # 只显示将做什么，不写任何文件
+   .\CoachAnnouncer-Setup-v1.8.13.exe --no-baibu    # 跳过百步补丁
+   .\CoachAnnouncer-Setup-v1.8.13.exe --plugins "<WestPlay 安装目录>\ui\plugins"
    ```
 
    也可以继续用 `install.cmd`（需要 Node.js，从 `westplay-plugin/` 源码目录复制）；自动定位不到 WestPlay 时同样用 `--dir` 指定目录。
 3. **彻底退出 `westplay.exe`（包括托盘）再重新启动**，主屏确认出现「客运报站」。安装器同时会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，之后可直接从系统设置卸载。
 
-之后百步地图升级覆盖了补丁时，重跑补丁即可（`CoachAnnouncer-Setup-v1.8.3.exe patch` 不需要 Node.js，等价于 `patch-baibu.cmd`）：
+之后百步地图升级覆盖了补丁时，重跑补丁即可（`CoachAnnouncer-Setup-v1.8.13.exe patch` 不需要 Node.js，等价于 `patch-baibu.cmd`）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.8.3.exe patch                    # 打补丁（幂等）
-.\CoachAnnouncer-Setup-v1.8.3.exe patch --dry              # 只检查能否命中，不写文件
-.\CoachAnnouncer-Setup-v1.8.3.exe patch --restore          # 还原百步原文件
-.\CoachAnnouncer-Setup-v1.8.3.exe patch --target "<WestPlay 安装目录>\ui\plugins\baibu\westplay-lane-voice.js"
+.\CoachAnnouncer-Setup-v1.8.13.exe patch                    # 打补丁（幂等）
+.\CoachAnnouncer-Setup-v1.8.13.exe patch --dry              # 只检查能否命中，不写文件
+.\CoachAnnouncer-Setup-v1.8.13.exe patch --restore          # 还原百步原文件
+.\CoachAnnouncer-Setup-v1.8.13.exe patch --target "<WestPlay 安装目录>\ui\plugins\baibu\westplay-lane-voice.js"
 ```
 
-`patch-baibu.cmd` 在同目录存在 `CoachAnnouncer-Setup-v1.8.3.exe` 时会自动转交 `CoachAnnouncer-Setup-v1.8.3.exe patch`，否则退回 Node 脚本版。
+`patch-baibu.cmd` 在同目录存在 `CoachAnnouncer-Setup-v1.8.13.exe` 时会自动转交 `CoachAnnouncer-Setup-v1.8.13.exe patch`，否则退回 Node 脚本版。
 
 从源码目录开发时可自行构建 exe：
 

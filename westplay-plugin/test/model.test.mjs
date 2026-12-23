@@ -9,7 +9,7 @@ import { createAnnouncer } from '../announcer.js';
 import { createBaibu } from '../baibu.js';
 import { createCities } from '../cities.js';
 import { sequenceFor } from '../audio.js';
-import { createPlaceNames, safePlacesUrl } from '../places.js';
+import { createPlaceNames, createStopFallback, safePlacesUrl } from '../places.js';
 import { reachOf, durationOf, CLIP_MS, CORE_MS, BRIEF_MS, SETTING_DEFAULTS } from '../config.js';
 import { createShare, UNTIL_KEY, COOP_PROTO } from '../coop.js';
 import { createTripDiag } from '../diag.js';
@@ -563,7 +563,7 @@ now += 4500;
 waiter6.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 20 });
 assert.deepEqual(arrive, [{ kind: 'finish', form: 'full' }], '4.5 秒照播完整句，百步在忙也不砍尾段');
 assert.ok(
-  arriveLogs.some((line) => line.includes('播报 finish') && line.includes('让路=finish-first')),
+  arriveLogs.some((line) => line.includes('播报 finish') && line.includes('让路=否(finish-first)')),
   '日志要能看出这一条没有被转向等满 8 秒',
 );
 
@@ -952,10 +952,10 @@ const nameWaiter = createAnnouncer({
   now: () => now,
   welcome: true,
 });
-nameWaiter.tick({ ...trip, slug: '', name: '', metres: 5000, stopCount: 6 });
+nameWaiter.tick({ ...trip, slug: '', name: '', destSlug: '', destName: '', metres: 5000, stopCount: 6 });
 assert.deepEqual(waitName, [], '站名还没到：先等');
 now += 1500;
-nameWaiter.tick({ ...trip, slug: 'gijon', name: '希洪', metres: 5000, stopCount: 6 });
+nameWaiter.tick({ ...trip, slug: 'gijon', name: '希洪', destSlug: '', destName: '', metres: 5000, stopCount: 6 });
 assert.deepEqual(waitName, [{ kind: 'welcome', slug: 'gijon' }], '站名一到立刻播，不等到 2 秒');
 
 now = 90_000;
@@ -966,9 +966,9 @@ const nameTimeout = createAnnouncer({
   now: () => now,
   welcome: true,
 });
-nameTimeout.tick({ ...trip, slug: '', name: '', metres: 5000, stopCount: 6 });
+nameTimeout.tick({ ...trip, slug: '', name: '', destSlug: '', destName: '', metres: 5000, stopCount: 6 });
 now += 2100;
-nameTimeout.tick({ ...trip, slug: '', name: '', metres: 5000, stopCount: 6 });
+nameTimeout.tick({ ...trip, slug: '', name: '', destSlug: '', destName: '', metres: 5000, stopCount: 6 });
 assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播无站名版，不无限等');
 
 // ---------- places 存进 storage：下次启动不用先开地图页 ----------
@@ -1033,6 +1033,235 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   assert.equal(cities.nearest(-70482 + 3000, 29007)?.slug, 'gijon', '3 km 内仍算这个城市');
   // 阈值可收紧：超出就放弃（换改过坐标的地图时靠这个不给出错误站名）
   assert.equal(cities.nearest(-70482 + 120, 29007, 100), null, '超过阈值不猜');
+}
+
+// ---------- 欢迎语目的地：整条线路的终点，不是当前这一腿的下一站（实机 12-22 19:28） ----------
+//
+// 实机：特雷勒堡→哥本哈根→欧登塞→不莱梅（3 段），宿主没下发 schedule.stages（=null），
+// 插件坐标兜底把首站节点认成哥本哈根，欢迎语说成"本车开往哥本哈根"，实际终点是不莱梅。
+{
+  // 1) 多段班次 schedule.stages 齐全：欢迎语目的地取最后一段终点
+  const multiState = makeState({
+    coach: { currentStage: 0, stageCount: 3, coachStops: [2, 3] },
+    schedule: {
+      stages: [
+        { target: 'bus_stop.city.kobenhavn', targetName: '哥本哈根' },
+        { target: 'bus_stop.city.odense', targetName: '欧登塞' },
+        { target: 'bus_stop.city.bremen', targetName: '不莱梅' },
+      ],
+    },
+  });
+  const multiTrip = readTrip(multiState);
+  assert.equal(multiTrip.slug, 'kobenhavn', '当前下一站仍是首站');
+  assert.equal(multiTrip.destSlug, 'bremen', '欢迎语目的地取整单最后一段终点');
+  assert.equal(multiTrip.destName, '不莱梅');
+  assert.equal(multiTrip.destSource, 'stage');
+  assert.deepEqual(
+    multiTrip.via.map((entry) => [entry.slug, entry.name]),
+    [
+      ['kobenhavn', '哥本哈根'],
+      ['odense', '欧登塞'],
+    ],
+    '途经站取当前段到末段之前的各段终点（不含最终目的地）',
+  );
+  // 单段班次没有途经站，返回原欢迎语顺序
+  assert.deepEqual(sequenceFor('welcome', 'olhao'), [
+    'audio/parts/welcome.before.ogg',
+    'audio/stations/olhao.ogg',
+    'audio/parts/welcome.after.ogg',
+  ]);
+  // 有途经站：前句 + 终点 + “的长途客车，途经” + 途经站（间隔分隔）+ 安全提醒尾段
+  assert.deepEqual(sequenceFor('welcome', 'bremen', { form: 'full', via: ['kobenhavn', 'odense'] }), [
+    'audio/parts/welcome.before.ogg',
+    'audio/stations/bremen.ogg',
+    'audio/parts/welcome.via.before.ogg',
+    'audio/stations/kobenhavn.ogg',
+    'audio/parts/welcome.via.sep.ogg',
+    'audio/stations/odense.ogg',
+    'audio/parts/welcome.via.after.ogg',
+  ]);
+  assert.deepEqual(
+    sequenceFor('welcome', 'bremen', { form: 'full', via: ['../evil', 'bremen', 'odense', 'odense'] }),
+    [
+      'audio/parts/welcome.before.ogg',
+      'audio/stations/bremen.ogg',
+      'audio/parts/welcome.via.before.ogg',
+      'audio/stations/odense.ogg',
+      'audio/parts/welcome.via.after.ogg',
+    ],
+    '途经站过滤非法 slug、与终点同名与重复项',
+  );
+
+  // 2) schedule 缺失（实机 12-22 19:28）：整条线路 route 末端节点坐标兜底
+  const noSched = makeState({
+    coach: { currentStage: 0, stageCount: 3 },
+    schedule: null,
+    route: {
+      id: '',
+      nodes: [
+        { position: [10916, -26058] },
+        { position: [7211, -27386] },
+        { position: [1530, -26671] },
+        { position: [-4706, -13875] },
+      ],
+      distances: [600000, 400000, 200000, 0],
+      coachStops: [1, 2],
+      paths: [],
+    },
+    routeNext: 0,
+  });
+  const missing = readTrip(noSched);
+  assert.equal(missing.destSlug, '', 'schedule 缺失时先留空，交给坐标兜底');
+  assert.deepEqual(
+    missing.via.map((entry) => [entry.slug, entry.stopNode, entry.source]),
+    [
+      ['', 1, 'none'],
+      ['', 2, 'none'],
+    ],
+    'schedule 缺失时途经站先给出中间节点，等坐标兜底取名',
+  );
+  const cities = createCities();
+  const placeStub = {
+    ready: true,
+    nearestCity: (x) => (x < -3000 ? '不莱梅' : x < 4000 ? '欧登塞' : '哥本哈根'),
+  };
+  const fallbackLogs = [];
+  const fallback = createStopFallback({ cities, placeNames: placeStub, log: (line) => fallbackLogs.push(line) });
+  fallback(noSched, missing);
+  assert.equal(missing.slug, 'kobenhavn', '下一站站名照旧由节点坐标兜底');
+  assert.equal(missing.destSlug, 'bremen', '整条线路终点（路线末端节点）兜底成 bremen');
+  assert.equal(missing.destName, '不莱梅');
+  assert.equal(missing.destSource, 'map');
+  assert.deepEqual(
+    missing.via.map((entry) => [entry.slug, entry.name]),
+    [
+      ['kobenhavn', '哥本哈根'],
+      ['odense', '欧登塞'],
+    ],
+    '途经站按中间节点坐标兜底并保持行车顺序',
+  );
+  assert.ok(
+    fallbackLogs.some((line) => line.includes('途经兜底') && line.includes('哥本哈根(kobenhavn)') && line.includes('欧登塞(odense)')),
+    '途经站兜底记日志',
+  );
+
+  // 3) 欢迎语播报目的地不莱梅 + 途经哥本哈根、欧登塞，不是首站哥本哈根
+  now = 1_200_000;
+  const destEvents = [];
+  const destLogs = [];
+  const destAnnouncer = createAnnouncer({
+    speak: (kind, name) => destEvents.push({ kind, slug: name.slug, form: name.form, via: name.via }),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 0,
+    minGapMs: 0,
+    log: (line) => destLogs.push(line),
+    welcome: true,
+  });
+  destAnnouncer.tick(missing);
+  assert.deepEqual(
+    destEvents,
+    [{ kind: 'welcome', slug: 'bremen', form: 'full', via: ['kobenhavn', 'odense'] }],
+    '欢迎语说终点不莱梅并带上途经站',
+  );
+  assert.ok(
+    destLogs.some(
+      (line) =>
+        line.includes('欢迎语触发') &&
+        line.includes('bremen') &&
+        line.includes('不莱梅') &&
+        line.includes('途经=哥本哈根(kobenhavn)、欧登塞(odense)'),
+    ),
+    '欢迎语日志记目的地与途经站',
+  );
+  assert.ok(
+    destLogs.some(
+      (line) =>
+        line.includes('播报 welcome') &&
+        line.includes('开往=bremen(不莱梅)') &&
+        line.includes('途经=kobenhavn、odense') &&
+        !line.includes('站=') &&
+        !line.includes('第 1/'),
+    ),
+    '欢迎语播报日志写开往/途经，不混当前腿的站序与距离',
+  );
+  // 多段班次目的地 ≠ 下一站：首站 next 不因欢迎语被吞掉，欢迎语说完后照常播
+  now += 30_000;
+  destAnnouncer.tick({ ...missing, metres: 40000, speed: 15 });
+  assert.ok(
+    destEvents.some((event) => event.kind === 'next' && event.slug === 'kobenhavn'),
+    '目的地与下一站不同：下一站照常播报',
+  );
+
+  // 4) 百步正在说话时欢迎语在排队：首站 next 不能把排队中的欢迎语替换掉（实机 12-22 19:41）
+  {
+    now = 1_300_000;
+    const queueEvents = [];
+    const queueLogs = [];
+    let busy = true;
+    const queued = createAnnouncer({
+      speak: (kind, name) => queueEvents.push({ kind, slug: name.slug, via: name.via }),
+      shouldYield: () =>
+        busy ? { yield: true, reason: 'baibu-voice', playing: true, nextIn: null } : { yield: false, reason: 'clear' },
+      now: () => now,
+      durationOf: () => 0,
+      minGapMs: 0,
+      log: (line) => queueLogs.push(line),
+      welcome: true,
+    });
+    queued.tick(missing);
+    assert.deepEqual(queueEvents, [], '百步在说：欢迎语先排队');
+    now += 250;
+    queued.tick({ ...missing, metres: 40000, speed: 15 });
+    assert.ok(
+      !queueLogs.some((line) => line.includes('播报替换') && line.includes('welcome')),
+      '首站 next 不能替换排队中的欢迎语',
+    );
+    busy = false;
+    now += 500;
+    queued.tick({ ...missing, metres: 40000, speed: 15 });
+    assert.deepEqual(
+      queueEvents.map((event) => event.kind),
+      ['welcome'],
+      '百步说完照常播完整欢迎语',
+    );
+    assert.deepEqual(queueEvents[0].via, ['kobenhavn', 'odense'], '欢迎语带途经站');
+    now += 30_000;
+    queued.tick({ ...missing, metres: 40000, speed: 15 });
+    assert.ok(
+      queueEvents.some((event) => event.kind === 'next' && event.slug === 'kobenhavn'),
+      '欢迎语之后下一站照常播',
+    );
+  }
+
+  // 5) 行程信息补全（段数 0 → 3）属于同一单，不重播欢迎语（实机 12-22 19:42）
+  {
+    now = 1_400_000;
+    const againEvents = [];
+    const againLogs = [];
+    const again = createAnnouncer({
+      speak: (kind, name) => againEvents.push({ kind, slug: name.slug }),
+      shouldYield: () => ({ yield: false, reason: 'clear' }),
+      now: () => now,
+      durationOf: () => 0,
+      minGapMs: 0,
+      log: (line) => againLogs.push(line),
+      welcome: true,
+    });
+    again.tick(missing);
+    assert.equal(againEvents.filter((event) => event.kind === 'welcome').length, 1, '首次播欢迎语');
+    now += 30_000;
+    again.tick({ ...missing, stageCount: 3, stageIndex: 0, metres: 40000, speed: 15 });
+    assert.equal(
+      againEvents.filter((event) => event.kind === 'welcome').length,
+      1,
+      '同一单信息补全后（段数 0→3）不重播欢迎语',
+    );
+    assert.ok(
+      againLogs.some((line) => line.includes('欢迎语 同单换路线不重播')),
+      '记录同单不重播日志',
+    );
+  }
 }
 
 // ---------- 语音协作协议 v1：事实优先于预测 ----------
@@ -1436,6 +1665,126 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   assert.equal(safe.scale(), 15, 'storage 坏了仍能实测');
 }
 
+// ---------- 换路线不沿用旧实测比例：城内 3 不能乘到下一段城际长路线；区域记忆改 10 km 格 ----------
+{
+  /** @type {Map<string, any>} */
+  const cells = new Map();
+  const storage = {
+    get: (key, fallback) => (cells.has(key) ? cells.get(key) : fallback),
+    set: (key, value) => cells.set(key, value),
+  };
+  const drive = (state, x, nav) => {
+    const next = { ...state, telemetry: { ...state.telemetry, x, z: 0, navigationDistance: nav } };
+    return next;
+  };
+  // 路线 A（城内）：实测比例 3 并写入区域记忆
+  const cityState = { ...makeState(), route: { ...makeState().route, id: 'city-a' } };
+  const city = createRealDistance({ getMap: () => null, hasMap: () => true, storage });
+  readTrip(drive(cityState, 0, 3800), city);
+  const cityMeasured = readTrip(drive(cityState, 100, 3500), city);
+  assert.equal(cityMeasured.metresSource, 'scale');
+  assert.equal(city.scale(), 3, '城内实测比例 3');
+  assert.deepEqual(cells.get('realScale').cells, { '0:0': 3 }, '区域记忆 v2 按 10 km 格存');
+
+  // 换到路线 B（城际长路线，几何/节点数都不同，route.id 空串重算场景另测）：
+  // 首帧不能沿用路线 A 的 3，也不能读刚写进城内格的 3，应按默认 19 估算。
+  const longState = {
+    ...makeState(),
+    route: {
+      ...makeState().route,
+      id: 'long-b',
+      nodes: [
+        { position: [50000, 0], forward: [1, 0] },
+        { position: [50100, 0], forward: [1, 0] },
+        { position: [50200, 0], forward: [1, 0] },
+        { position: [50300, 0], forward: [1, 0] },
+      ],
+      distances: [400000, 300000, 100000, 0],
+    },
+  };
+  const long = createRealDistance({ getMap: () => null, hasMap: () => true, storage });
+  readTrip(drive(longState, 50000, 300000), long);
+  const fresh = readTrip(drive(longState, 50000, 300000), long);
+  assert.equal(fresh.metresSource, 'default', '换路线首帧走默认比例，不沿用旧路线实测值');
+  assert.equal(Math.round(fresh.metres), Math.round(300000 / 19), '300 km 级游戏米数 ÷ 19，而不是 ÷ 3');
+  // 新路线行驶 100 m 后按本路线实测（导航少 1900 → 比例 19）
+  const longMeasured = readTrip(drive(longState, 50100, 298100), long);
+  assert.equal(longMeasured.metresSource, 'scale');
+  assert.equal(long.scale(), 19, '新路线用自己的实测比例 19');
+  assert.deepEqual(
+    cells.get('realScale').cells,
+    { '0:0': 3, '5:0': 19 },
+    '城内格与城际格分开存，不再互相覆盖',
+  );
+
+  // 冷启动回到城内格：区域记忆仍可直接沿用（不是每次启动都退回 19）
+  const coldCity = createRealDistance({ getMap: () => null, hasMap: () => true, storage });
+  const coldCityTrip = readTrip(drive(cityState, 100, 3500), coldCity);
+  assert.equal(coldCityTrip.metresSource, 'saved', '冷启动同格沿用区域记忆');
+  assert.equal(Math.round(coldCityTrip.metres), Math.round(3800 / 3), '城内格 3800 ÷ 3');
+
+  // 旧版 v1（100 km 格）的区域记忆不再读取，避免旧城内比例污染
+  cells.set('realScale', { v: 1, cells: { '0:0': 3 } });
+  const oldSaved = createRealDistance({ getMap: () => null, hasMap: () => true, storage });
+  assert.equal(
+    readTrip(drive(longState, 50000, 300000), oldSaved).metresSource,
+    'default',
+    '旧版 v1 区域记忆忽略',
+  );
+
+  // 路线几何重算（route.id 为空串）：同样重置本路线实测比例
+  const s1 = { ...makeState(), route: { ...makeState().route, id: '' } };
+  const reroute = createRealDistance({ getMap: () => null, hasMap: () => true });
+  readTrip(drive(s1, 0, 3800), reroute);
+  readTrip(drive(s1, 100, 3500), reroute);
+  assert.equal(reroute.scale(), 3, '第一条路线城内实测 3');
+  const moved = {
+    ...s1,
+    route: {
+      ...s1.route,
+      nodes: s1.route.nodes.map((node, index) => ({
+        position: [index * 100 + 5, 0],
+        forward: [1, 0],
+      })),
+    },
+  };
+  const afterReroute = readTrip(drive(moved, 100, 3500), reroute);
+  assert.equal(afterReroute.metresSource, 'default', 'route.id 为空但几何变了也要重置实测比例');
+}
+
+// ---------- 真实公里 轨迹 日志迟滞去重：宿主重算路线时长度 ±抖动不再连打多行（实机 12-23 12:32:13-15） ----------
+{
+  const route = {
+    id: 0,
+    nodes: [{ position: [0, 0] }, { position: [100, 0] }, { position: [200, 0] }],
+    paths: [],
+    distances: [38000, 19000, 0],
+    coachStops: [1, 2],
+  };
+  const state = {
+    telemetry: { paused: false, navigationDistance: 38000, navigationTime: 60, x: 0, z: 0 },
+    gameShown: true,
+    route,
+    routeNext: 0,
+    coach: { currentStage: 0, stageCount: 1, coachStops: [1, 2] },
+    schedule: { stages: [{ target: 'bus_stop.city.olhao', targetName: '奥良' }] },
+  };
+  const map = { routeShown: { route, spans: [[[0, 0], [10244, 0]]] }, data: { scale: 19 } };
+  const logs = [];
+  const real = createRealDistance({ getMap: () => map, log: (line) => logs.push(line) });
+  const trackLines = () => logs.filter((line) => line.includes('真实公里 轨迹')).length;
+  readTrip(state, real);
+  assert.equal(trackLines(), 1, '首次出现折线记一行');
+  map.routeShown = { route, spans: [[[0, 0], [10244, 0]]] }; // 宿主重算：同长的新 spans 对象
+  readTrip(state, real);
+  map.routeShown = { route, spans: [[[0, 0], [10273, 0]]] }; // 抖动 +29 m
+  readTrip(state, real);
+  assert.equal(trackLines(), 1, '±100 m 内的重算抖动不重复记');
+  map.routeShown = { route, spans: [[[0, 0], [10400, 0]]] }; // 真正变化 ≥100 m
+  readTrip(state, real);
+  assert.equal(trackLines(), 2, '长度变化 ≥100 m 才重新记一行');
+}
+
 // ---------- 分类播报开关：关掉的那类不自动播，其余照常 ----------
 {
   let t = 50_000;
@@ -1504,7 +1853,7 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
       ],
     },
   };
-  const multiDiag = createTripDiag({ log: (line) => logs.push(line), mapCurrent: () => null, verbose: true });
+  const multiDiag = createTripDiag({ log: (line) => logs.push(line), mapCurrent: () => null, verbose: true, settleMs: 0 });
   multiDiag(multiState, readTrip(multiState));
   assert.ok(
     logs.some(
@@ -1525,7 +1874,7 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
 
   // 单站直达单不打多站采样，避免正常日志刷屏
   const singleLogs = [];
-  const singleDiag = createTripDiag({ log: (line) => singleLogs.push(line), mapCurrent: () => null, verbose: true });
+  const singleDiag = createTripDiag({ log: (line) => singleLogs.push(line), mapCurrent: () => null, verbose: true, settleMs: 0 });
   const singleStop = makeState({
     route: { ...makeState().route, coachStops: [3] },
     coach: { currentStage: 0, stageCount: 1, coachStops: [3] },
@@ -1605,18 +1954,18 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   a.tick({ ...nantes, metres: 20, speed: 0 });
   assert.deepEqual(events, ['arrive', 'terminal_soon', 'finish'], '真到南特停稳才报 finish');
 
-  // 暂停在站上没播 arrive：恢复后遇到同一换段竞态，也不能补播 finish
+  // 暂停在站上没播 arrive：恢复后遇到同一换段竞态，补播上一段的 arrive，但不能播新段 finish
   now = 600_000;
   const pausedEvents = [];
   const b = mk(pausedEvents);
   b.tick({ ...atLarochelle, paused: true });
-  assert.deepEqual(pausedEvents, []);
+  assert.deepEqual(pausedEvents, [], '暂停期间不发起新播报');
   now += 3000;
   b.tick(stale);
-  assert.deepEqual(pausedEvents, [], '暂停恢复后的旧路线残影同样不播 finish');
-  now += 5000;
+  assert.deepEqual(pausedEvents, ['arrive'], '换段时补播上一段已到站但没播的 arrive（不是南特 finish）');
+  now += 10_000;
   b.tick({ ...nantes, metres: 200, speed: 11 });
-  assert.deepEqual(pausedEvents, ['terminal_soon'], '新段照常播报');
+  assert.deepEqual(pausedEvents, ['arrive', 'terminal_soon'], '新段照常播报（到站补播结束后）');
 }
 
 // ---------- 1.5.13：空 routeId 换段且同站号时，不能沿用上一段的去重键 ----------
@@ -1673,6 +2022,112 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
     events,
     ['approaching', 'arrive', 'next', 'approaching', 'arrive'],
     '新一段必须清掉上一段同站号的去重键，照常播报（不能整段静默）',
+  );
+}
+
+// ---------- 换段竞态：旧路线残影不能借新段站名误播 approaching，且要补播上一段的 arrive（实机 12-22 18:50） ----------
+//
+// 实机：18:50:34 柏林到站，宿主先换了路线（418 节点，终点不变、路线指纹变了），
+// 插件在柏林的 0 m 处进过站但车还在动（未停稳，没播 arrive）；18:50:43 宿主先把 stage 推到 2/3
+// （站名变罗斯托克），route 还是上一条旧路线、旧站节点距 460 m，结果误播 approaching 罗斯托克 460 m；
+// 0.26 秒后新路线（390 节点，罗斯托克 78 km）才到，又播了一遍 next 罗斯托克 78 km。
+{
+  const stage = (slug, name) => ({ target: `bus_stop.city.${slug}`, targetName: name });
+  const stages = [stage('berlin', '柏林'), stage('rostock', '罗斯托克'), stage('trelleborg', '特雷勒堡')];
+  const routeA = {
+    id: '',
+    nodes: [{ position: [0, 0] }, { position: [100, 0] }, { position: [200, 0] }, { position: [300, 0] }],
+    paths: [],
+    distances: [900, 700, 500, 0],
+    coachStops: [2, 3],
+  };
+  // 到站后宿主重读的路线：节点数/指纹变了，终点还是柏林（与 routeA 同一点），站节点换成 1。
+  const routeB = {
+    id: '',
+    nodes: [{ position: [10, 0] }, { position: [150, 0] }, { position: [300, 0] }],
+    paths: [],
+    distances: [660, 200, 0],
+    coachStops: [1, 2],
+  };
+  // 新段真路线：罗斯托克 78 km。
+  const routeC = {
+    id: '',
+    nodes: [{ position: [400, 0] }, { position: [500, 0] }],
+    paths: [],
+    distances: [80000, 0],
+    coachStops: [1],
+  };
+  const raceState = (route, currentStage, routeNext, speed) => ({
+    telemetry: { paused: false, speed, x: 0, z: 0 },
+    gameShown: true,
+    route,
+    routeNext,
+    coach: { currentStage, stageCount: 3, coachStops: route.coachStops },
+    schedule: { stages },
+  });
+  const raceEvents = [];
+  const raceLogs = [];
+  const racer = createAnnouncer({
+    speak: (kind, name) => raceEvents.push({ kind, form: name.form, slug: name.slug }),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => now,
+    durationOf: () => 0,
+    minGapMs: 0,
+    log: (message) => raceLogs.push(message),
+  });
+  now = 1_100_000;
+
+  const legA = readTrip(raceState(routeA, 0, 0, 8));
+  racer.tick({ ...legA, metres: 300, speed: 8 });
+  racer.tick({ ...legA, metres: 200, speed: 8 });
+  assert.deepEqual(
+    raceEvents.map((s) => s.kind),
+    ['next', 'approaching'],
+    '柏林进提前量先报下一站、即将到站',
+  );
+
+  // 到站后宿主重读路线（终点不变）；车在动没停稳 → 不播 arrive，但记下"进过站"。
+  now += 5000;
+  const legB = readTrip(raceState(routeB, 0, 1, 6));
+  racer.tick({ ...legB, speed: 6 });
+  assert.deepEqual(raceEvents.map((s) => s.kind), ['next', 'approaching'], '未停稳且已贴近站：不报到站');
+
+  // 宿主先推进 stage 到 2/3（站名罗斯托克），route 还是旧路线 routeB，旧站节点在 460 m 内。
+  now += 5000;
+  const stale = readTrip(raceState(routeB, 1, 0, 8));
+  assert.equal(stale.stageIndex, 1);
+  assert.equal(stale.name, '罗斯托克');
+  assert.equal(stale.metres, 460);
+  racer.tick({ ...stale, speed: 8 });
+  assert.deepEqual(
+    raceEvents.map((s) => s.kind),
+    ['next', 'approaching', 'arrive'],
+    '换段旧路线残影：补播上一段柏林的 arrive，不能把旧站当成罗斯托克 approaching',
+  );
+  assert.equal(raceEvents[2].slug, 'berlin', '补播用上一段旧站名（柏林），不是新段站名');
+  assert.ok(raceLogs.some((line) => line.includes('换段等新路线')), '应记下等新路线');
+  assert.ok(raceLogs.some((line) => line.includes('补播到站 arrive') && line.includes('berlin(柏林)')), '应记下补播到站');
+  assert.ok(
+    raceLogs.some((line) => line.includes('播报 arrive') && line.includes('站=berlin(柏林)') && line.includes('距=0m') && line.includes('第 1/2 站')),
+    '补播日志用旧站距离与站序',
+  );
+  assert.ok(!raceEvents.some((s) => s.kind === 'approaching' && s.slug === 'rostock'), '不能提前播罗斯托克即将到站');
+
+  // 0.3 秒后新路线下发：罗斯托克 78 km → 正常播 next。
+  now += 300;
+  const fresh = readTrip(raceState(routeC, 1, 0, 8));
+  assert.equal(fresh.metres, 80000);
+  racer.tick({ ...fresh, speed: 8 });
+  assert.deepEqual(
+    raceEvents.map((s) => s.kind),
+    ['next', 'approaching', 'arrive', 'next'],
+    '新路线到了才按真实距离播下一站',
+  );
+  assert.equal(raceEvents[3].slug, 'rostock');
+  assert.ok(raceLogs.some((line) => line.includes('换段新路线已到')), '新路线到达后解除挂起');
+  assert.ok(
+    raceLogs.some((line) => line.includes('播报 next') && line.includes('站=rostock(罗斯托克)') && line.includes('距=80000m')),
+    '新段的 next 按真实 78 km 播报',
   );
 }
 
@@ -2227,7 +2682,7 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
     fallback: false,
     stopNode: 0,
   };
-  const diag = createTripDiag({ log: (line) => logs.push(line), mapCurrent: () => null });
+  const diag = createTripDiag({ log: (line) => logs.push(line), mapCurrent: () => null, settleMs: 0 });
   diag(state, baseTrip);
   assert.ok(logs.some((line) => line.includes('行程 route=r1')), '每单都有行程摘要');
   assert.ok(logs.some((line) => line.includes('站表字段')), '第一单打完整字段诊断');
@@ -2251,13 +2706,33 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
     log: (line) => verboseLogs.push(line),
     mapCurrent: () => null,
     verbose: true,
+    settleMs: 0,
   });
   verboseDiag(state, baseTrip);
   verboseDiag(state, { ...baseTrip, routeId: 'r2', routeKey: 'k2' });
   assert.equal(verboseLogs.filter((line) => line.includes('站表字段')).length, 2, 'verbose 时每单都打完整诊断');
 
+  // 换单交接瞬间的假行程（旧路线 + 新 coach，约 0.3 s）不能消耗掉本次启动唯一一次完整字段 dump
+  {
+    const settleLogs = [];
+    let clock = 1000;
+    const settleDiag = createTripDiag({
+      log: (line) => settleLogs.push(line),
+      mapCurrent: () => null,
+      now: () => clock,
+    });
+    settleDiag(state, { ...baseTrip, routeId: 'r0', routeKey: 'k0', destSlug: 'athens' });
+    clock += 270; // 下一 tick 已换成真行程
+    settleDiag(state, { ...baseTrip, routeId: 'r1', routeKey: 'k1' });
+    assert.ok(!settleLogs.some((line) => line.includes('站表字段')), '假行程 0.3 s 内不该打完整 dump');
+    clock += 600; // 真行程稳定超过 settleMs
+    settleDiag(state, { ...baseTrip, routeId: 'r1', routeKey: 'k1' });
+    assert.ok(settleLogs.some((line) => line.includes('站表字段')), '真行程稳定后补打完整 dump');
+    assert.equal(settleLogs.filter((line) => line.includes('站表字段')).length, 1, '完整 dump 只打一次');
+  }
+
   const endLogs = [];
-  const endDiag = createTripDiag({ log: (line) => endLogs.push(line), mapCurrent: () => null });
+  const endDiag = createTripDiag({ log: (line) => endLogs.push(line), mapCurrent: () => null, settleMs: 0 });
   endDiag(state, baseTrip);
   endLogs.length = 0;
   endDiag(state, null);
@@ -2275,4 +2750,118 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
   assert.deepEqual(missing, [], `坐标表城市缺少站名音频：${missing.join(', ')}`);
   const unsafe = files.filter((slug) => !/^[a-z0-9_-]+$/.test(slug));
   assert.deepEqual(unsafe, [], '站名音频文件名不得含白名单之外的字符');
+}
+
+{
+  // 播报日志审查修复：失败留痕 / 丢弃留痕 / 让路字段不误导 / 放弃原因具体化 / 超时提示只打一次
+  let t = 100_000;
+  const logs = [];
+  const plays = [];
+  const a = createAnnouncer({
+    speak: (kind) => {
+      plays.push(kind);
+      return Promise.resolve(false); // 模拟播放层提前返回（片段缺失 / 播放失败）
+    },
+    shouldYield: () => ({ yield: false, reason: 'baibu-clear' }),
+    now: () => t,
+    log: (line) => logs.push(line),
+  });
+  a.tick(trip);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(plays, ['next']);
+  assert.ok(
+    logs.some(
+      (line) => line.includes('播报失败 next') && line.includes('站=olhao(奥良)') && line.includes('播放层提前返回'),
+    ),
+    '播放层返回 false 时要留一行带类型与站名的失败日志',
+  );
+  assert.ok(
+    logs.some((line) => line.includes('播报 next') && line.includes('等=0.0s') && line.includes('让路=baibu-clear')),
+    '播报行要带排队时长与让路状态',
+  );
+
+  t += 20000;
+  a.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 20 });
+  assert.ok(
+    logs.some((line) => line.includes('播报 finish') && line.includes('让路=否(finish-first)')),
+    '到站优先要让路字段明确写「否」',
+  );
+  assert.ok(logs.some((line) => line.includes('到站优先 · 不让路（finish-first）')), '到站优先不能打成「让路：finish-first」');
+  assert.ok(!logs.some((line) => line.includes('让路：finish-first')), '不再出现把不让路写成让路的旧日志');
+
+  // 静音丢弃排队中的播报要留痕，并写明原因
+  const bLogs = [];
+  t += 1000;
+  const b = createAnnouncer({
+    speak: () => {},
+    shouldYield: () => ({ yield: true, reason: 'baibu-voice' }),
+    now: () => t,
+    log: (line) => bLogs.push(line),
+  });
+  b.tick(trip);
+  b.tick({ ...trip, shown: false });
+  assert.ok(
+    bLogs.some((line) => line.includes('播报丢弃') && line.includes('原因=静音') && line.includes('next@olhao')),
+    '被静音丢掉的排队播报要留一行',
+  );
+  t += 1000;
+  b.tick(trip);
+  b.tick(null);
+  assert.ok(bLogs.some((line) => line.includes('行程结束')), '路线清空要在日志里留锚点');
+
+  // 过站放弃要写明是换站还是过站
+  const cLogs = [];
+  t += 1000;
+  const c = createAnnouncer({
+    speak: () => {},
+    shouldYield: () => ({ yield: true, reason: 'baibu-voice' }),
+    now: () => t,
+    log: (line) => cLogs.push(line),
+  });
+  c.tick(trip);
+  t += 250;
+  c.tick({ ...trip, stopNode: 3, stopIndex: 1, isLast: true, metres: 2000 });
+  assert.ok(
+    cLogs.some((line) => line.includes('播报放弃 next') && line.includes('原因=已换站') && line.includes('站=olhao(奥良)')),
+    '放弃行要带站名与具体原因',
+  );
+
+  // 排队超时提示不依赖某一帧恰好落在 250ms 窗口里，且每条只打一次
+  const dLogs = [];
+  let dNow = 200_000;
+  const d = createAnnouncer({
+    speak: () => {},
+    shouldYield: () => ({ yield: true, reason: 'baibu-turn' }),
+    now: () => dNow,
+    log: (line) => dLogs.push(line),
+  });
+  d.tick(trip);
+  dNow += 13000;
+  d.tick(trip);
+  assert.equal(dLogs.filter((line) => line.includes('排队 ')).length, 1, '越过等待上限后要补打一行排队提示');
+  dNow += 250;
+  d.tick(trip);
+  assert.equal(dLogs.filter((line) => line.includes('排队 ')).length, 1, '同一条排队只打一次');
+}
+
+{
+  // 普通让路的进出只由 main.js 的「让路开始 / 让路结束」记录，状态机不再重复打「让路：原因」
+  const logs = [];
+  let t = 300_000;
+  const a = createAnnouncer({
+    speak: () => {},
+    shouldYield: () => ({ yield: true, reason: 'baibu-turn' }),
+    now: () => t,
+    log: (line) => logs.push(line),
+  });
+  a.tick(trip);
+  assert.ok(!logs.some((line) => line.includes('让路：')), '普通让路不再打重复行');
+  assert.equal(a.view.yield, 'baibu-turn', '界面用的让路原因照常记录');
+  t += 9000;
+  a.tick(trip);
+  assert.ok(logs.some((line) => line.includes('让路超时：不再等，直接播')), '超时播出的语义行保留');
+  assert.ok(
+    logs.some((line) => line.includes('播报 next') && line.includes('让路=超时(baibu-turn)')),
+    '播报行仍写明超时原因',
+  );
 }

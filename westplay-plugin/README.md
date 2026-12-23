@@ -1,4 +1,4 @@
-# 客运报站 · WestPlay 车机插件 1.8.3
+# 客运报站 · WestPlay 车机插件 1.8.13
 
 WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestPlay；没装百步地图也能独立运行，装了百步地图才按需加一段可回滚的协作补丁（语音握手 + 百步 HUD 真实公里数，见「语音协作」）。
 
@@ -8,6 +8,58 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 - 不打开应用也照常播报
 - 与百步地图共用同一条路线；百步在报路口时，本插件自动让路
 - 打了协作补丁后，百步导航 HUD、液晶仪表、语音播报里的距离与油量续航 / 里程表都按真实公里数显示
+
+## 1.8.13 变化
+
+- 修复多段班次换段（1/2 → 2/2）被当成新行程（实机 12-23 13:01:39 到站后）：`main.js` 新增同一订单判定，同一单换段不再先 `tick(null)` 收口，不再误报「行程结束」、重播欢迎语或用旧路线 0 m 残影误触发到站；由 `announcer.js` 的换段挂起等新路线（`换段等新路线` / `换段新路线已到`），欢迎语整单只播一次。
+- 修复片段自然播完瞬间被百步开口时重复记「让位：百步开口，播报暂挂」（实机 12-23 12:23:42-43 两行之间没有「让位结束」）：让位判定前先看 `audio.ended`，已播完的片段不再 pause 记日志。
+- `真实公里 轨迹` 日志改为 ±100 m 迟滞去重：实机 12-23 12:32:13-15 宿主重算路线时同一 162 段 10244 m 重复、10244→10273 m 抖动不再连打 3 行。
+
+## 1.8.12 变化
+
+- 修复段信息晚到被当成换单（实机 12-23 11:34:36：行驶到距终点约 193 km 时 `schedule.stages` 才非空，段从 `0/0` 补成 `1/1`）：`main.js` 的同一腿判定把「段未知」与「第 1 段」视为同一腿补全，不再误报「行程结束」并重播欢迎语；`announcer.js` 同步保留已播去重 / 排队状态，补全只记 `欢迎语 同单换路线不重播`。
+- 修复百步协作掉线期间每 250 ms 重复记一行「百步协作 信号中断 · 退回预测」（实机 12-23 11:31:57 连打 4 行）：`checkVoiceBus` 改按归一化后的状态判定变化，掉线期间只记一行；信号恢复统一记 `百步协作 已启用（事实信号）`。
+- 完整字段诊断改为行程稳定 600 ms 后再打一次：换单交接瞬间「旧路线 + 新 coach」闪出的假行程（实机 12-23 11:32:01 的 athens 0 m）不再消耗掉本次启动唯一一次 `站表字段 / 站表值 / 顶层字段` dump，真行程稳定后照常补打。
+- `真实公里 轨迹` 日志按 100 m 分桶：宿主重算路线时同一 189 段在 16274↔16340 m 之间抖动不再连打多行。
+
+## 1.8.11 变化
+
+- 适配百步地图 2.1.8 升级：重校协作补丁全部锚点（语音播放器重写后的 `clear / pump`、语音指南的 `stepIdentity / aheadDistance`、HUD 语音输入与仪表数据字段、液晶仪表变道/路口放大图、变道提示迁到 `westplay-lane-planner.js` 的 `adviceFrom`），`TESTED_BAIBU_VERSIONS` 更新为 `2.1.8`；真实公里数适配 `routeShown.active`，并补充靠边 / 并线提示的真实米数换算。
+- 补丁标记升级：语音 `ca-voice-lock v6`、HUD `ca-real-dist v6`、液晶仪表 `ca-real-dist-cluster v5`、车道视图 `ca-real-dist-lanes v2`（目标文件 `westplay-lane-planner.js`）；旧补丁仍会先从 `.ca-orig` 还原后升级。
+
+## 1.8.10 变化
+
+- 修复路线重算时 `state.route` 短暂为空被当成行程结束、导致欢迎语和下一站重复播报（实机 12-22 20:00:45 空档约 0.26 秒）：`main.js` 对无路线加 1.5 秒宽限，空档内路线回来且仍是同一腿（同单 / 同段 / 同目标站 / 同终点）则沿用原状态；空档期间换段或换单先收口旧行程再处理新行程；超过宽限仍无路线才记「行程结束」并清空。
+- 修复换路线首帧沿用上一条路线实测比例导致距离放大约 4–5 倍（实机 12-22 20:04:29 `30095m(scale)` → 0.77 秒后 `7225m`；20:12:41 `130799m(scale)` → 0.26 秒后 `24816m`）：路线指纹改用含几何的 `routeKeyOf`（`route.id` 为空串或重算换几何也能识别），换路线时重置本路线实测比例并跳过区域记忆首帧；区域记忆改为 10 km 格 / 最多 64 格 / 存储结构 v2，旧 v1 记忆自动忽略。
+- 播报途中让位恢复加 500 ms 静默迟滞：百步句间空隙约 0.1 秒时不再放开又立刻暂挂，避免碎片音（实机 12-22 20:03:09）。
+- 欢迎语播报日志改为 `播报 welcome · 开往=… · 途经=…`，不再混入当前腿的 `站=… / 距=… / 第 x/y 站`。
+
+## 1.8.9 变化
+
+- 让路日志去重：播报前的让路统一由 `main.js` 的 `让路开始 · 原因 · 它正在说/有待播/下一句 Ns` 与 `让路结束 · 可以说话` 记录（`auto` 模式按百步状态，`always` 模式按百步是否在跑且语音开着），删掉状态机里重复的 `让路：原因` 一行；`让路超时：不再等，直接播`、`到站优先 · 不让路（…）` 与 `播报` 行的 `让路=` 字段保留。「让路」（播报前等待）与「让位」（播报中暂挂）含义不同，保持不变。
+
+## 1.8.8 变化
+
+- 播报日志审查修复：播放层提前返回（片段缺失 / 播放失败 / 播放被拒）不再被当成正常播完，补一行带类型与站名的 `播报失败 …`；`让路` 字段不再误导含义——到站优先写 `让路=否(finish-first)`，等超时写 `让路=超时(baibu-voice)`，单独的等待行区分 `让路超时：不再等，直接播` 与 `到站优先 · 不让路（…）`；被静音 / 关自动 / 行程结束 / 卸载丢弃的排队播报补 `播报丢弃` 一行（谁、为什么）；`让路开始 / 让路结束` 每帧判定，不再依赖有没有排队播报；`排队 … 未播` 改为每条只打一次，不再依赖 250 ms 时间窗；`播报` 行新增 `等=` 排队时长，按余量压缩时补一行 `余量 …` 说明；`播报放弃` 写明 `已换站` / `已过站或已进站` 并带站名，`播报替换` 写站名而非节点号，距离未知写 `距=未知`；欢迎语挡下首站 `next`、路线清空（`行程结束`）都留一行。
+- 让路状态每帧询问百步一次（`auto` 模式、自动播报开启且游戏画面在前台时），跨过播报窗口的判定不再只在有排队播报时更新。
+
+## 1.8.7 变化
+
+- 修复多段班次欢迎语被首站 `next` 替换而没播的问题（实机 12-22 19:41：百步在说话时欢迎语排队，随后 `播报替换 welcome → next`）：排队中的欢迎语不再被 `next` 顶掉；被挡下的首站 `next` 留到欢迎语播完后按有效期补播。
+- 修复同一订单行程信息补全后欢迎语重播（实机 12-22 19:42：段数 `0/0` 补成 `1/3` 被当成新订单）：欢迎时段数未知时也按同一单归属，信息补全不重播。
+
+## 1.8.6 变化
+
+- 起始播报（欢迎语）增加途经站播报：多段班次播「本车开往<终点>的长途客车，途经 A、B」再进入安全提醒。途经站优先取 `schedule.stages` 当前段到末段之前各段终点；宿主没下发 `stages` 时按 `route.coachStops` 中间站节点坐标经城市坐标表 / 地图地名兜底（日志 `途经兜底 站=…`），查不到名字、与终点同名或重复的站跳过。新增音频片段 `welcome.via.before.ogg` / `welcome.via.sep.ogg` / `welcome.via.after.ogg`（同音色克隆，可用 `custom/audio/parts/` 同名覆盖）；无途经站时仍用原 `welcome.before` / `welcome.after`。
+
+## 1.8.5 变化
+
+- 修复起始播报（欢迎语）目的地不对：欢迎语「本车开往 X」改为说整条线路的最终终点，而不是当前这一腿的下一站。`schedule.stages` 存在时取最后一段终点；宿主没下发 `stages` 时（实机 12-22 19:28 特雷勒堡→哥本哈根→欧登塞→不莱梅 3 段班次 `schedule=null`）按整条路线末端节点坐标经城市坐标表 / 地图地名兜底（日志 `终点兜底 城市=… 显示=…`）。多段班次目的地与下一站不同时，首站 `next` 不再被当成欢迎语的重复信息吞掉；单段直达 / 最后一段仍省掉重复的 next。
+
+## 1.8.4 变化
+
+- 修复换段竞态误播下一段 `approaching`：宿主先推进段号、路线还是上一段旧路线时挂起距离判定（日志 `换段等新路线` / `换段新路线已到`，10 秒超时兜底恢复），不再把旧站旁的距离当成新段站报到（实机 12-22 18:50：柏林换段后提前播了罗斯托克 460 m，实际 78 km）。旧站快照改为进入 80 m 就记，不要求先停稳。
+- 修复换段前到站漏播 `arrive`：上一段已进站但到站播报还没播（滚动进站、换段瞬间、或换段时正好暂停）时，换段后按旧站快照补播一次（日志 `补播到站 arrive · 站=… · 换段前已进站`，并使用旧站距离/站序），随后新路线照常播 `next`。
 
 ## 1.8.3 变化
 
@@ -158,8 +210,8 @@ WestPlay 车机上的客运报站应用。一个 ES module 插件，不改 WestP
 ## 装在哪
 
 仓库根目录的 `install.cmd` 会调用 `tools/install.mjs` 自动完成下面两步（复制 + 登记，可选打百步补丁）；
-Release 直接下载的 **`CoachAnnouncer-Setup-v1.8.3.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
-双击弹出图形安装界面，确认输出目录后点「安装」即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.8.3.exe patch --restore` 等补丁子命令。
+Release 直接下载的 **`CoachAnnouncer-Setup-v1.8.13.exe`** 是单文件版（Node SEA，内嵌本目录运行时文件与安装/补丁逻辑），
+双击弹出图形安装界面，确认输出目录后点「安装」即可完成同样流程，**不需要另装 Node.js**；也支持 `CoachAnnouncer-Setup-v1.8.13.exe patch --restore` 等补丁子命令。
 安装后会在 Windows「设置 → 应用 → 安装的应用」登记「客运报站」，可直接从系统设置卸载。
 源码目录开发时可 `npm install && npm run build:exe` 构建 `westplay-plugin/build/CoachAnnouncer-Setup.exe`（约 91 MB）；Release 上传时重命名为带版本号的 `CoachAnnouncer-Setup-v<版本号>.exe`。
 也可以手工放置：
@@ -185,10 +237,11 @@ Release 直接下载的 **`CoachAnnouncer-Setup-v1.8.3.exe`** 是单文件版（
 
 1. **路线折线**：宿主地图 `routeShown`（与 `state.route` 同一条线）上，车当前位置 `locate(telemetry.x, telemetry.z)`
    到下一站节点 `alongOf(node.position)` 的差值——天然按区域，最准；
-2. **行驶实测比例**：拿不到折线时，用导航剩余米数的减少量 ÷ 车实际移动的几何米数（≥40 m 采样，EMA）除回；
+2. **行驶实测比例**：拿不到折线时，用导航剩余米数的减少量 ÷ 车实际移动的几何米数（≥40 m 采样，EMA）除回；只对当前路线有效，换路线时重置；
 3. **地图清单 `data.scale`**：地图页开过、能读到清单时；
-4. **区域记忆**：同一 100 km 区域格上次实测到的比例（存宿主 storage 的 `realScale`，最多 24 格），
+4. **区域记忆**：同一 10 km 区域格上次实测到的比例（宿主 storage 的 `realScale`，v2 结构，最多 64 格），
    冷启动直接沿用，英国 15 / 城市 3 这类非默认区域不用再等行驶约 40 m；本路线第一个新实测样本直接替换它；
+   换路线（换段 / 重算 / 换单）时跳过区域记忆首帧，避免把城内实测的 3 倍比例用到下一段城际长路线；
 5. **默认比例 19**：地图页还没开过但宿主持有 `api.map` 时先用（与百步同一口径），
    不再要求先打开百步/地图页才能看到真实米数；
 6. **宿主完全没有地图**（连 `api.map` 都没有）：保留旧行为，不做猜测。
@@ -318,7 +371,8 @@ get busy() { return playing || queue.length > 0; }
   但它当时是静音的。所以"播报途中要不要给百步让位"只认 `playing`；旧补丁没有这个字段时不做动态让位（保持原行为）。
 - **播报途中让位（1.5.3）**：转向指令按协议永不推后，而 24 秒的欢迎语必然撞上它（实机 11:20：
   `播报 welcome` 后 226 ms 百步就开口）。做法是 `audio.playSequence({shouldPause})` 每 120 ms 查一次
-  `speakingNow()`：它一出声就 `pause()` 当前片段，一收口就 `play()` 续播——不切句子、不丢段落，导航优先。
+  `speakingNow()`：它一出声就 `pause()` 当前片段，连续安静满 500 ms 才 `play()` 续播——不切句子、不丢段落，导航优先；
+  句间只停约 0.1 秒时不放开又立刻暂挂，避免碎片音。
   日志：`让位：百步开口，播报暂挂` / `让位结束，接着播`。
 
 - 任一键 `v !== 1` 或 `at` 超过 1500 ms → 当作没有信号，退回预测。**新旧组合只降级、不误判。**
@@ -333,30 +387,30 @@ get busy() { return playing || queue.length > 0; }
   中途掉线则显示「信号中断 · 退回预测」。重新打补丁并重启 WestPlay 即恢复。
 - **补丁随百步升级**：指纹文件记录 `baibuVersion`；百步版本变化而文件仍带旧标记时，补丁先从 `.ca-orig`
   校验备份后还原再重打（备份缺失或指纹不一致则拒绝，退出码 4）；百步升级整体覆盖补丁文件时按新原文重打并刷新备份。
-  锚点快照版本见 `tools/patch-lib.mjs` 的 `TESTED_BAIBU_VERSIONS`（当前 `2.1.7`），其它版本照常尝试但在输出里提示「未经锚点快照测试」。
+  锚点快照版本见 `tools/patch-lib.mjs` 的 `TESTED_BAIBU_VERSIONS`（当前 `2.1.8`），其它版本照常尝试但在输出里提示「未经锚点快照测试」。
 
 打补丁（幂等、可回滚、锚点不唯一就整份不写）：
 
 ```powershell
-.\CoachAnnouncer-Setup-v1.8.3.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
-.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.8.3.exe 时自动转交）
+.\CoachAnnouncer-Setup-v1.8.13.exe patch          # 推荐：单文件 exe（Release 包内），不需要 Node.js
+.\patch-baibu.cmd            # 打补丁（需要 Node.js；同目录有 CoachAnnouncer-Setup-v1.8.13.exe 时自动转交）
 .\patch-baibu.cmd --dry      # 只看会不会命中
 .\patch-baibu.cmd --restore  # 还原百步原始文件
 ```
 
-exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3.exe patch`、`CoachAnnouncer-Setup-v1.8.3.exe patch --dry`、`CoachAnnouncer-Setup-v1.8.3.exe patch --restore`、
-`CoachAnnouncer-Setup-v1.8.3.exe patch --target <file>`。
+exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.13.exe patch`、`CoachAnnouncer-Setup-v1.8.13.exe patch --dry`、`CoachAnnouncer-Setup-v1.8.13.exe patch --restore`、
+`CoachAnnouncer-Setup-v1.8.13.exe patch --target <file>`。
 
-改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；补丁标记 `ca-voice-lock v5` 同时把语音提示里的距离改用真实几何米数（转向 / 到达 / 长路 / 沿途地点 / 收费站阈值），
+改动只新增（`shareVoice` / `coachLeft` 两个函数 + 5 处调用），不改百步任何既有逻辑；补丁标记 `ca-voice-lock v6` 同时把语音提示里的距离改用真实几何米数（转向 / 到达 / 长路 / 沿途地点 / 收费站阈值），
 原文件备份为 `westplay-lane-voice.js.ca-orig`，指纹记在 `baibu/.install/voice-bus-patch.json`。
-真实公里数 HUD 补丁同样只新增（`ca-real-dist v5`，`entry.js` 顶部新增 `caRealTrip` / `caHudAlongNode` / `caHudRealScale` / `caHudRealAdvice` / `caHudRealKm` 等函数，把 `WpLaneHud` 的
+真实公里数 HUD 补丁同样只新增（`ca-real-dist v6`，`entry.js` 顶部新增 `caRealTrip` / `caHudAlongNode` / `caHudRealScale` / `caHudRealAdvice` / `caHudRealKm` 等函数，把 `WpLaneHud` 的
 `trip` 选择器改用真实米数与按比例换算的剩余时间，转向卡片、路口放大图与无障碍标签改用真实距离，服务区/收费站卡片、变道提示与油量告警续航改用真实米数/公里，
 并让 `wpClusterFeed` 额外写出 `realLeft / realMinutes / realArrive / realDistance / realScale`，同时把真实 `realGps` 与真实剩余公里传给语音指南），
 备份为 `entry.js.ca-orig`，指纹记在 `baibu/.install/hud-real-patch.json`；
-液晶仪表页补丁（`ca-real-dist-cluster v4`）让 `baibu-cluster.js` 的 `tripText / tripParts`、转向卡片、变道提示、路口放大图、里程表与燃油续航优先按真实米数/公里显示与触发，
+液晶仪表页补丁（`ca-real-dist-cluster v5`）让 `baibu-cluster.js` 的 `tripText / tripParts`、转向卡片、变道提示、路口放大图、里程表与燃油续航优先按真实米数/公里显示与触发，
 备份为 `baibu-cluster.js.ca-orig`，指纹记在 `baibu/.install/cluster-real-patch.json`；
-车道视图补丁（`ca-real-dist-lanes v1`）让 `westplay-lanes-v3.js` 的 `adviceFrom` 额外输出真实几何米数 `realDistance`，
-备份为 `westplay-lanes-v3.js.ca-orig`，指纹记在 `baibu/.install/lanes-real-patch.json`。
+车道视图补丁（`ca-real-dist-lanes v2`）让 `westplay-lane-planner.js` 的 `adviceFrom` 额外输出真实几何米数 `realDistance`，
+备份为 `westplay-lane-planner.js.ca-orig`，指纹记在 `baibu/.install/lanes-real-patch.json`。
 四个文件各自幂等、各自可回滚；`--restore` 会把每个文件与自己的指纹比对，
 不一致（旧版本备份）或目标文件没有补丁标记时拒绝/跳过还原，避免把百步降级，还原成功后会清掉指纹。
 打完要**彻底退出 `westplay.exe`** 再开。
@@ -366,7 +420,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3
 
 ### 升级后三步
 
-1. 插件标题旁的构建号是不是最新的（`1.8.3`）；不是就说明还跑着旧包。
+1. 插件标题旁的构建号是不是最新的（`1.8.13`）；不是就说明还跑着旧包。
 2. 日志里 `启动 · version=… compatible=…` 与 `宿主能力 {…}`——WestPlay 换 API 时这里先露馅。
 3. 日志里 `百步协作 已启用（事实信号）`；若写的是 `未生效 · 退回预测`，就是补丁没打或被覆盖。
    没装百步地图时写的是 `未检测到百步地图，语音协作跳过（报站照常）`，属于正常。
@@ -404,7 +458,9 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3
   （旧站节点已 passed / 0 m / 停稳），会把上一段的中途站误当成终点播 `finish`。
   `trip.js` 增加路线指纹 `routeKeyOf`（节点数、首尾节点、距离表长度）；`announcer.js`
   记录"已到达的路线 + 站节点 + 所在段"，若段号后来推进了但路线指纹没变，暂缓判定，
-  等新路线下发后再照常报 `terminal_soon` / `finish`
+  等新路线下发后再照常报 `terminal_soon` / `finish`；1.8.4 起这段等待覆盖所有距离类事件
+  （不再把旧站旁的 460 m 当成新段终点报 `approaching`），进站快照改为进入 80 m 就记、
+  不要求停稳，并在换段时用旧站快照补播上一段没播的 `arrive` / `finish`（换段瞬间暂停则恢复后补播）。
 - **换段去重与兜底缓存修复（1.5.13）**：`tripKeyOf` 加入路线指纹，`routeId` 为空且两段站数/站号相同的
   情况下换段会清空 `announced`，不再整段静默；站名坐标兜底缓存键加入路线指纹，不跨段/跨单复用旧城市名；
   延迟释放 duck 的定时器在新播报开始或卸载时作废，卸载会松开 duck；百步升级后重打补丁会刷新备份，
@@ -433,7 +489,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3
 - **真实公里数（1.5.11）**：游戏 `distances` 是区域比例放大的“模拟公里”，界面/HUD 的大数字、
   剩余时间、到站提前量统一换成地图几何的真实米数（折线优先，其次实测比例/地图 scale；
   宿主没有地图时保留原始米数）。原始游戏米数仍在 `trip.gameMetres`，日志写出来源便于核对
-- **欢迎语报终点站**：用目标站而不是出发站（之前欢迎语说 vigo、到站说 a_coruna）
+- **欢迎语报终点站**：用整条线路的最终目的地（`schedule.stages` 取最后一段终点；缺 `stages` 时按路线末端节点坐标兜底）而不是出发站、也不是当前这一腿的下一站（之前欢迎语说 vigo、到站说 a_coruna；1.8.5 起多段班次不再把首站当成终点报）；1.8.6 起还会顺带播报途经站「途经 A、B」：`schedule.stages` 取当前段到末段之前各段终点，缺 `stages` 时按 `route.coachStops` 中间站节点坐标兜底（`途经兜底 站=…`），无途经站时仍走原来的欢迎语片段顺序
 - **欢迎语不许被重复信息切掉**：它 24 秒太长，允许被更急的顶掉，但要先让"本车开往…"那半句说完（4.8 s）；首站 `next`（"下一站 X"）与欢迎语第一句重复，不再触发也不许顶掉欢迎语；欢迎语本身也不按预测精简（1.7.0）
 - **提前量按车速**：`reach = max(250, min(设置距离, 车速 × 25 s))`（米数均为真实米数）。
   固定 600 m 在 30 km/h 会提前 72 秒说话，在 90 km/h 只有 24 秒；没速度信息时退回设置距离
@@ -447,8 +503,8 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3
 - **欢迎语整单一次**：按 routeId 记，换段不再寒暄第二遍（它一条 24 秒）
 - 两条之间至少 1.5 s
 - 游戏暂停（`telemetry.paused`，如公交站面板 / 菜单）：不发起新播报，正在播的片段照常播完不打断；不在游戏中（`gameShown=false`）/ 关闭自动播报：不播，并停掉当前片段
-- 优先级 `finish > arrive > terminal_soon > next > approaching > welcome`；被更急的顶掉会记一行「播报替换」
-- **有效期**：排队等太久、车已经过站就放弃，不补播过期内容（`播报放弃 … 原因=过期`）
+- 优先级 `finish > arrive > terminal_soon > next > approaching > welcome`；被更急的顶掉会记一行「播报替换」（旧站 → 新站）
+- **有效期**：排队等太久、车已经过站就放弃，不补播过期内容（`播报放弃 … · 原因=已换站 / 已过站或已进站`）；被静音 / 关自动 / 行程结束丢弃时记 `播报丢弃 … 原因=…`
 - **长度按余量分级**：`full` / `core` / `name` 三档，由剩余秒数与百步下一句的间隔决定；`finish` 永远 `full`
 
 ## 文件
@@ -525,6 +581,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3
 
 `audio/parts/arrive.before.ogg`（0.97 s，"各位旅客。"）与 `arrive.after.ogg`（3.85 s，"到了，请带好随身物品，从后门依次下车。"）
 自 1.5.9 起是本地零样本克隆的成品（CosyVoice2-0.5B，参考 `welcome.after` / `finish.after` 原声；48 kHz mono Opus 48 kbps，响度对齐原片段）。
+欢迎语途经站片段 `welcome.via.before.ogg`（"的长途客车，途经"）、`welcome.via.sep.ogg`（站间约 0.17 s 间隔）、`welcome.via.after.ogg`（"为了您和其他旅客的安全……一路平安，旅途愉快！"）同样由 CosyVoice2-0.5B 以 `welcome_after_full.wav` 为参考克隆，流程同上。
 整条时长 = 前句 + 2×110 ms 间隔 + 站名（约 0.72 s）+ 尾句；换词重出后按 `CLIP_MS.arrive = 前句毫秒 + 720 + 220 + 尾句毫秒` 更新。
 克隆脚本与中间产物在 `D:\tts-work`（`batch.py` / `process.py` / `sim.py`），换参考音频或新词句都在那边重跑，插件目录只收 ogg。
 
@@ -553,7 +610,7 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3
 | `welcome` | `false` | 新单欢迎语 |
 | `kinds` | 全开 | 各自动播报类型开关（`next` / `approaching` / `terminal_soon` / `arrive` / `finish`） |
 | `realDistance` | `true` | 真实米数；`false` 时距离/剩余时间/提前量改用游戏原始米数 |
-| `realScale` | — | 区域记忆：`{v:1, cells:{"<区域格>": 比例}}`，行驶实测比例自动写入，最多 24 格 |
+| `realScale` | — | 区域记忆：`{v:2, cells:{"<10 km 区域格>": 比例}}`，行驶实测比例自动写入，最多 64 格（旧 v1 不读取） |
 | `diag` | `false` | 调试：为 `true` 时每单都打完整诊断字段（含多站班次采样）；默认只在本次启动第一单打一次（摘要每单都有） |
 
 ## 自定义语音包
@@ -563,6 +620,9 @@ exe 的补丁子命令与脚本参数一一对应：`CoachAnnouncer-Setup-v1.8.3
 ```
 custom/audio/parts/<类型>.before.ogg   前句（类型：welcome / next / approaching / terminal_soon / arrive / finish）
 custom/audio/parts/<类型>.after.ogg    尾句
+custom/audio/parts/welcome.via.before.ogg  欢迎语有途经站时的衔接语（“的长途客车，途经”）
+custom/audio/parts/welcome.via.sep.ogg     途经站之间的间隔
+custom/audio/parts/welcome.via.after.ogg   欢迎语有途经站时的安全提醒尾段
 custom/audio/stations/<slug>.ogg       站名（slug 与 audio/stations/ 下的文件名相同）
 custom/audio/chime.ogg                 提示音
 ```
@@ -600,17 +660,20 @@ npm run build:exe    # 构建单文件安装器 build/CoachAnnouncer-Setup.exe�
 cabin: [plugin:coachannouncer] 启动 · version=1 compatible=true
 cabin: [plugin:coachannouncer] 注册应用 成功 · launcher=12
 cabin: [plugin:coachannouncer] 挂载 容器=DIV.screen app-window 800x480 根=800x480 display=flex position=absolute
-cabin: [plugin:coachannouncer] 播报 next · 站=olhao(奥良) · 距=5600m · 第 1/3 站 · 让路=baibu-clear
+cabin: [plugin:coachannouncer] 播报 next · 站=olhao(奥良) · 距=5600m · 第 1/3 站 · 等=0.0s · 让路=baibu-clear
 ```
 
 与百步同开时该出现的另外三种行（说明让路真的在工作）：
 
 ```
-让路：baibu-turn                                  百步在报路口，我们先闭嘴
-播报 approaching(核心) · 站=olhao · 让路=timeout   余量只够核心句
-播报放弃 approaching · 原因=过期（站已变或已过站）  过期不补播
-尾段跳过 · 百步在说话(baibu-turn)              到站客套语整段不播
-播报替换 next → terminal_soon · 站=3               被更急的顶掉
+让路开始 · baibu-turn · 它下一句 3.2s                    百步在报路口，我们先闭嘴（让路只打边沿一行）
+让路结束 · 可以说话                                      百步安静了，恢复可播
+余量 5.2s 不够完整（9.7s），approaching 改核心形态（3.5s）  余量只够核心句
+播报 approaching(核心) · 站=olhao · 距=467m · 第 1/3 站 · 等=1.2s · 让路=超时(baibu-turn)  等超时了才播
+播报 finish · 站=vigo(维戈) · 距=20m · 第 2/2 站 · 等=0.0s · 让路=否(finish-first)        到站优先，不让路
+播报放弃 approaching · 原因=已换站 · 站=olhao(奥良)     过期不补播
+播报丢弃 · 原因=静音（enabled=true shown=false） · 排队 next@olhao   静音丢掉了排队中的播报
+播报替换 next → terminal_soon · 站=olhao → vigo          被更急的顶掉
 ```
 
 黑屏时先看 `挂载` 与 `布局 300ms` 两行：容器 0 高、根 0 宽、还是都没打印，结论不同。

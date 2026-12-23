@@ -13,9 +13,12 @@
 /**
  * 一趟播报的片段顺序。站名为空时只播前后片段；brief 只留站名（没有站名就留尾句）。
  * tail:false 去掉最后那段客套/提醒（到站时用：要么整段说，要么整段不说，不中途切）。
+ * via：欢迎语要顺带播报的途经站 slug（按行车顺序）；有途经站时把 24 秒欢迎语拆成
+ *   「前句 + 终点站名 + 的长途客车，途经 + 途经站1 + 间隔 + 途经站2 + … + 安全提醒尾段」，
+ *   没有途经站时仍走原来的「前句 + 站名 + 尾段」。
  * @param {string} kind
  * @param {string} [slug]
- * @param {{brief?: boolean, tail?: boolean, form?: 'full'|'core'|'name'}} [options]
+ * @param {{brief?: boolean, tail?: boolean, form?: 'full'|'core'|'name', via?: string[]}} [options]
  */
 export function sequenceFor(kind, slug, options = {}) {
   // form 决定说到哪一步：
@@ -28,6 +31,24 @@ export function sequenceFor(kind, slug, options = {}) {
   const safeSlug = typeof slug === 'string' && /^[a-z0-9_-]+$/.test(slug) ? slug : '';
   const station = safeSlug ? [`audio/stations/${safeSlug}.ogg`] : [];
   if (form === 'name') return station.length > 0 ? station : [`audio/parts/${kind}.after.ogg`];
+  if (form === 'full' && kind === 'welcome' && Array.isArray(options.via)) {
+    const via = options.via.filter(
+      (entry, index, list) =>
+        typeof entry === 'string' &&
+        /^[a-z0-9_-]+$/.test(entry) &&
+        entry !== safeSlug &&
+        list.indexOf(entry) === index,
+    );
+    if (via.length > 0) {
+      const parts = ['audio/parts/welcome.before.ogg', ...station, 'audio/parts/welcome.via.before.ogg'];
+      via.forEach((entry, index) => {
+        if (index > 0) parts.push('audio/parts/welcome.via.sep.ogg');
+        parts.push(`audio/stations/${entry}.ogg`);
+      });
+      parts.push('audio/parts/welcome.via.after.ogg');
+      return parts;
+    }
+  }
   const parts = [`audio/parts/${kind}.before.ogg`, ...station];
   if (form === 'full') parts.push(`audio/parts/${kind}.after.ogg`);
   return parts;
@@ -35,6 +56,11 @@ export function sequenceFor(kind, slug, options = {}) {
 
 /** 自定义语音包目录（相对插件目录）：放同名 ogg 即可覆盖内置片段。 */
 const CUSTOM_PREFIX = 'custom/';
+/**
+ * 让位恢复的静默迟滞（ms）：百步连续两句之间可能只停 0.1 秒（实机 12-22 20:03:09
+ * 让位结束 0.12 s 后又被下一句打断），立刻续播会放出碎片音；安静满这么久才接着播。
+ */
+const RESUME_QUIET_MS = 500;
 
 /**
  * @param {ReturnType<import('./adapter.js').adapt>} api
@@ -199,6 +225,8 @@ export function createAudio(api, options = {}) {
 
       let finished = false;
       let held = false;
+      /** 百步安静下来的时刻（ms）；连续安静满 RESUME_QUIET_MS 才恢复播放。 */
+      let quietSince = 0;
       /** @type {ReturnType<typeof setTimeout> | null} */
       let watch = null;
       /** @type {() => void} */
@@ -224,7 +252,7 @@ export function createAudio(api, options = {}) {
       cancelCurrent = cancel;
 
       /**
-       * 播报途中让位：百步一开口（`playing`）就暂停自己，它一停立刻接着播。
+       * 播报途中让位：百步一开口（`playing`）就暂停自己，等它连续安静 RESUME_QUIET_MS 再续播。
        *
        * 为什么是暂停而不是压音量或切掉：转向指令按协议永不推后（导航不能迟到），
        * 而 24 秒的欢迎语必然会撞上它；切一半被实机骂过「像卡带」，叠着又听不清。
@@ -236,17 +264,30 @@ export function createAudio(api, options = {}) {
           watch = null;
           return;
         }
+        // 片段已经自然播完（onended 还没回调）：不要再 pause() 记一行「让位」——
+        // 否则下一片段开头又记一次，日志里会出现两行「让位」且没有「让位结束」。
+        if (audio.ended) {
+          watch = null;
+          return;
+        }
         const want = !!shouldPause && shouldPause();
-        if (want !== held) {
-          held = want;
-          if (held) {
+        if (want) {
+          quietSince = 0;
+          if (!held) {
+            held = true;
             try {
               audio.pause();
             } catch {
               /* 已经结束 */
             }
             log('让位：百步开口，播报暂挂');
-          } else {
+          }
+        } else if (held) {
+          if (!quietSince) {
+            quietSince = Date.now();
+          } else if (Date.now() - quietSince >= RESUME_QUIET_MS) {
+            held = false;
+            quietSince = 0;
             log('让位结束，接着播');
             try {
               const resumed = audio.play();

@@ -51,6 +51,8 @@ const ARRIVE_STOP_M = 80;
 const WELCOME_MIN_MS = 4800;
 /** 欢迎语等站名最多等多久：schedule / 地图反查可能晚一两秒才到，站名一到就播，等不到照播无站名版。 */
 const WELCOME_NAME_WAIT_MS = 2000;
+/** 换段竞态：宿主先推进段号、route 还没刷新时的等待上限（正常 0.3 秒内新路线就到）。 */
+const STAGE_HOLD_MS = 10000;
 
 /**
  * 每条播报的实测时长（ms）、核心形态时长、只播站名时长与提前量公式
@@ -65,6 +67,9 @@ const FORM_LABEL = { full: '', core: '(核心)', name: '(站名)' };
 const ARRIVE_METRES = 40;
 /** 车开过站多远还算"刚进站"，再远就不该补报到站了。 */
 const FINISH_GRACE_M = 60;
+
+/** @typedef {{routeKey: string, stopNode: number, stageIndex: number, stopKey: string, slug: string, name: string, kind: 'arrive'|'finish', arrived: boolean, metres: number, stopIndex: number, stopCount: number}} ReachedStop */
+/** @typedef {{kind: ClipKind, key: string, stopKey: string, slug: string, name: string, stopNode: number, queuedAt: number, form: 'full'|'core'|'name', recovered?: boolean, overdue?: boolean, metres?: number, stopIndex?: number, stopCount?: number, via?: string[]}} PendingJob */
 
 function blankView() {
   return {
@@ -98,7 +103,7 @@ function blankView() {
 
   /**
    * @param {{
-   *   speak: (kind: ClipKind, name: {slug: string, name: string, brief?: boolean, form: 'full'|'core'|'name'}) => unknown,
+   *   speak: (kind: ClipKind, name: {slug: string, name: string, brief?: boolean, form: 'full'|'core'|'name', via?: string[]}) => unknown,
    *   shouldYield?: () => {yield: boolean, reason: string, nextIn?: number | null, playing?: boolean | null},
    *   durationOf?: (kind: ClipKind, form: 'full'|'core'|'name') => number,
    *   onView?: (view: any) => void,
@@ -170,27 +175,65 @@ export function createAnnouncer(options) {
   let welcomeStageCount = 0;
   let welcomeStageIndex = -1;
   /**
-   * @type {null | {kind: ClipKind, key: string, stopKey: string, slug: string, name: string, stopNode: number, queuedAt: number, form: 'full'|'core'|'name'}}
+   * @type {PendingJob | null}
    */
   let pending = null;
   /**
-   * 最近一次"停在站上"的路线/站点/段号。
+   * 被排队中的欢迎语挡下的首站 next：等欢迎语播完再补播（不能替换欢迎语，也不能直接丢掉）。
+   * @type {PendingJob | null}
+   */
+  let afterWelcome = null;
+  /**
+   * 最近一次"进过站"的路线/站点/段号快照（进入 80 m 或已走过即记，不要求停稳）。
    * 宿主换段时先推进 currentStage（站名变成下一段终点），route 还是上一段旧路线、
-   * 旧站节点已经 passed/0 m/停稳——这一瞬会被误判成"新终点到了"而提前播 finish。
-   * 记住这个站点在更早的段已经到达过，等 route 换成新路线（routeKey 变化）再放行。
-   * @type {{routeKey: string, stopNode: number, stageIndex: number} | null}
+   * 旧站节点在附近/已 passed——这一瞬会被误判成"新终点到了"而提前播报，或把旧站当成新段目标。
+   * 记住这个站点在更早的段已经到达过，等 route 换成新路线（routeKey 变化）再放行；
+   * 若上一段的到站播报（arrive/finish）还没播过，换段时用旧站自己的站名补播一次
+   * （实机 12-22 18:50：柏林到站后宿主先换段，罗斯托克在柏林站旁 460 m 被提前播报）。
+   * @type {ReachedStop | null}
    */
   let reached = null;
+  /** 换段后等新路线期间的挂起快照；routeKey 变化或超时后释放。 @type {{routeKey: string, at: number, stageIndex: number} | null} */
+  let stageHold = null;
+  /** 换段时被暂停/静音挡住、留到恢复后再补播的到站快照。 @type {ReachedStop | null} */
+  let deferredArrival = null;
+  /** 上一帧的段信息：识别"段号推进而路线指纹没变"。 */
+  let lastStage = -1;
+  let lastStageCount = 0;
+  let lastRouteId = '';
+  /** 上一帧的目标站身份：确认补播的到站就是当时正在追的站。 */
+  let lastTripStopKey = '';
   let view = blankView();
   let lastYield = '';
   let playable = false;
+  /** 上一帧是否在行程中：路线清空只在边沿打一行「行程结束」。 */
+  let hadTrip = false;
 
   /** @param {string} reason */
   function setYield(reason) {
     if (reason === lastYield) return;
     lastYield = reason;
     view.yield = reason;
-    if (reason) log(`让路：${reason}`);
+    if (!reason) return;
+    if (reason === 'timeout') log('让路超时：不再等，直接播');
+    else if (reason === 'arrive-first' || reason === 'finish-first') log(`到站优先 · 不让路（${reason}）`);
+    // 普通让路（baibu-turn / baibu-voice / always…）的进出由 main.js 的「让路开始 / 让路结束」记录，
+    // 这里不再重复打一行。
+  }
+
+  /**
+   * 清掉排队中的播报并留一行：谁被丢掉、为什么（静音 / 关自动 / 行程结束 / 卸载）。
+   * @param {string} reason
+   */
+  function discardPending(reason) {
+    const parts = [];
+    if (pending) parts.push(`排队 ${pending.kind}@${pending.slug || '(无站名)'}`);
+    if (afterWelcome) parts.push(`待补播 ${afterWelcome.kind}@${afterWelcome.slug || '(无站名)'}`);
+    if (deferredArrival) parts.push(`到站补播 ${deferredArrival.kind}@${deferredArrival.slug || '(无站名)'}`);
+    pending = null;
+    afterWelcome = null;
+    deferredArrival = null;
+    if (parts.length > 0) log(`播报丢弃 · 原因=${reason} · ${parts.join(' / ')}`);
   }
 
   /** 声音已停（静音/暂停/卸载）：清掉占麦状态并作废旧播报 Promise 的回调。 */
@@ -308,9 +351,28 @@ export function createAnnouncer(options) {
     if (announced.has(key)) return;
     if (pending) {
       if (PRIORITY[pending.kind] > PRIORITY[kind]) return;
+      // 排队中的欢迎语还没开口（百步正在说）：不能被首站 next 顶掉。
+      // 排队阶段没有 4.8 秒保护，被替换就直接没了（实机 12-22 19:41：welcome → next 替换，
+      // 欢迎语整条没播）。挡下的 next 留到欢迎语播完后再补播。
+      if (pending.kind === 'welcome' && kind === 'next') {
+        log(`首站 next 让欢迎语先播 · 站=${trip.slug || '(无站名)'}${trip.name ? `(${trip.name})` : ''}`);
+        afterWelcome = {
+          kind,
+          key,
+          stopKey,
+          slug: trip.slug,
+          name: trip.name,
+          stopNode: trip.stopNode,
+          queuedAt: t,
+          form: 'full',
+        };
+        return;
+      }
       if (pending.key === key) return;
       // 还没播就被更急的顶掉：记一行，事后能看出"这一站只报了终点预告"。
-      log(`播报替换 ${pending.kind} → ${kind} · 站=${trip.stopNode}`);
+      log(
+        `播报替换 ${pending.kind} → ${kind} · 站=${pending.slug || '(无站名)'} → ${trip.slug || '(无站名)'}`,
+      );
     }
     pending = {
       kind,
@@ -344,7 +406,39 @@ export function createAnnouncer(options) {
   function drop(job, reason) {
     announced.add(job.key);
     view = { ...view, dropped: job.kind };
-    log(`播报放弃 ${job.kind} · 原因=${reason} · 站=${job.slug || '(无站名)'}`);
+    log(`播报放弃 ${job.kind} · 原因=${reason} · 站=${job.slug || '(无站名)'}${job.name ? `(${job.name})` : ''}`);
+  }
+
+  /**
+   * 换段时补播上一段"已进站但还没播"的到站播报。
+   * 用快照里的旧站名与旧站序，绝不能借用新段的站名/站序（那会把"柏林到了"说成下一段终点）。
+   * @param {ReachedStop} stop
+   * @param {number} t
+   */
+  function recoverArrival(stop, t) {
+    if (stop.arrived || pending) return;
+    const key = `${stop.stopKey}:${stop.kind}`;
+    if (announced.has(key)) {
+      stop.arrived = true;
+      return;
+    }
+    log(`补播到站 ${stop.kind} · 站=${stop.slug || '(无站名)'}${stop.name ? `(${stop.name})` : ''} · 换段前已进站`);
+    pending = {
+      kind: stop.kind,
+      key,
+      stopKey: stop.stopKey,
+      slug: stop.slug,
+      name: stop.name,
+      stopNode: stop.stopNode,
+      queuedAt: t,
+      form: 'full',
+      recovered: true,
+      metres: stop.metres,
+      stopIndex: stop.stopIndex,
+      stopCount: stop.stopCount,
+    };
+    flush(t);
+    if (announced.has(key)) stop.arrived = true;
   }
 
   /**
@@ -439,7 +533,13 @@ export function createAnnouncer(options) {
     // 它一时不会开口：看自己还剩多少路。余量够就完整播，别为了"等久了"白丢信息。
     const left = timeLeft();
     if (left > full + SLACK_MS) return 'full';
-    if (left > core + 1500) return 'core';
+    if (left > core + 1500) {
+      log(
+        `余量 ${(left / 1000).toFixed(1)}s 不够完整（${(full / 1000).toFixed(1)}s），${job.kind} 改核心形态（${(core / 1000).toFixed(1)}s）`,
+      );
+      return 'core';
+    }
+    log(`余量 ${(left / 1000).toFixed(1)}s 只够站名（核心要 ${(core / 1000).toFixed(1)}s），${job.kind} 只报站名（${(name / 1000).toFixed(1)}s）`);
     return 'name';
   }
 
@@ -463,13 +563,15 @@ export function createAnnouncer(options) {
     const factSpeaking = verdict.reason === 'baibu-voice' && playing !== false;
     const waitCap = factSpeaking ? YIELD_FACT_WAIT_MS : yieldWaitMs;
 
-    // 正常最多等 waitCap 就该播了。超过上限 4 秒还没播，说明被什么卡住了，记一行。
+    // 正常最多等 waitCap 就该播了。超过上限 4 秒还没播，说明被什么卡住了，记一行（每条只记一次，
+    // 不依赖某一帧恰好落在固定时间窗里）。
     const overdue = pending.queuedAt + waitCap + 4000;
-    if (t - overdue >= 0 && t - overdue < 250) {
+    if (t >= overdue && !pending.overdue) {
+      pending.overdue = true;
       log(
         `排队 ${((t - pending.queuedAt) / 1000).toFixed(1)}s 未播 · ${pending.kind} · ready 差 ${Math.max(
           0,
-          Math.round((playingUntil - t) / 1000),
+          Math.ceil((ready - t) / 1000),
         )}s · 上一条=${playingKind || '(无)'}`,
       );
     }
@@ -500,37 +602,55 @@ export function createAnnouncer(options) {
     const job = pending;
     pending = null;
     job.form = formFor(job, stopFirst, verdict);
-
     announced.add(job.key);
+    if ((job.kind === 'arrive' || job.kind === 'finish') && reached && reached.stopKey === job.stopKey) {
+      reached.arrived = true;
+    }
     lastAt = t;
     playingKind = job.kind;
     playingUntil = t + Math.max(0, durationOf(job.kind, job.form));
     setYield(stopFirst ? firstLabel : verdict.yield ? 'timeout' : '');
     view = { ...view, last: job.kind, brief: job.form !== 'full', form: job.form };
+    // 补播的到站播报用旧站快照里的距离/站序写日志，不拿新段的数据充数。
+    const rawMetres = typeof job.metres === 'number' ? job.metres : view.metres;
+    const logMetres = typeof rawMetres === 'number' ? `${Math.round(rawMetres)}m` : '未知';
+    const logIndex = typeof job.stopIndex === 'number' ? job.stopIndex : view.stopIndex;
+    const logCount = typeof job.stopCount === 'number' ? job.stopCount : view.stopCount;
+    // 让路字段写清楚是「没让（到站优先）/ 等超时了才播 / 当时的状态」，别让 finish-first、timeout 看着像还在等。
+    const yieldText = stopFirst ? `否(${firstLabel})` : verdict.yield ? `超时(${verdict.reason})` : verdict.reason;
+    // 欢迎语说的是整条线路（开往终点 + 途经），「站=… / 第 x/y 站」是当前腿站序，混在同行会误导看日志的人。
+    const whereText =
+      job.kind === 'welcome'
+        ? `开往=${job.slug || '(无站名)'}${job.name ? `(${job.name})` : ''}${
+            Array.isArray(job.via) && job.via.length > 0 ? ` · 途经=${job.via.join('、')}` : ''
+          }`
+        : `站=${job.slug || '(无站名)'}${job.name ? `(${job.name})` : ''} · 距=${logMetres}${
+            logIndex !== null ? ` · 第 ${logIndex + 1}/${logCount} 站` : ''
+          }`;
     log(
-      `播报 ${job.kind}${FORM_LABEL[job.form]} · 站=${job.slug || '(无站名)'}${job.name ? `(${job.name})` : ''} · 距=${Math.round(
-        view.metres ?? 0,
-      )}m` +
-        `${view.stopIndex !== null ? ` · 第 ${view.stopIndex + 1}/${view.stopCount} 站` : ''} · 让路=${
-          stopFirst ? firstLabel : verdict.reason
-        }`,
+      `播报 ${job.kind}${FORM_LABEL[job.form]} · ${whereText} · 等=${((t - job.queuedAt) / 1000).toFixed(1)}s · 让路=${yieldText}`,
     );
     const seq = ++speakSeq;
     playingActive = false;
     let result;
     try {
-      result = speak(job.kind, { slug: job.slug, name: job.name, form: job.form });
+      result = speak(job.kind, { slug: job.slug, name: job.name, form: job.form, via: job.via });
     } catch (error) {
       log(`播报失败：${error instanceof Error ? error.message : String(error)}`);
     }
     if (result && typeof /** @type {any} */ (result).then === 'function') {
       playingActive = true;
       Promise.resolve(result).then(
-        () => {
+        (ok) => {
           if (seq !== speakSeq) return;
           playingActive = false;
           // 实际结束可能晚于名义时长（被百步暂挂）：把占麦终点推到真实结束时刻。
           playingUntil = Math.max(playingUntil, now());
+          if (ok === false) {
+            log(
+              `播报失败 ${job.kind}${FORM_LABEL[job.form]} · 站=${job.slug || '(无站名)'}${job.name ? `(${job.name})` : ''} · 播放层提前返回（见片段缺失 / 播放失败 / 播放被拒）`,
+            );
+          }
         },
         (error) => {
           log(`播报失败：${error instanceof Error ? error.message : String(error)}`);
@@ -554,11 +674,18 @@ export function createAnnouncer(options) {
       // 实机 12:29 finish 全长约 13.4 s，路线在 10.6 s 就清空了，
       // 直接 clearPlaying + onSilence 会把尾句切掉。其余播报（欢迎语等）照旧立刻停。
       const arrivalSpeaking = playingActive && (playingKind === 'finish' || playingKind === 'arrive');
-      pending = null;
+      if (hadTrip) log('行程结束 · 清空播报状态');
+      hadTrip = false;
+      discardPending(arrivalSpeaking ? '行程结束（到站播报继续播完）' : '行程结束');
       lastStopKey = null;
       legKey = '';
       routeKey = '';
       reached = null;
+      stageHold = null;
+      lastStage = -1;
+      lastStageCount = 0;
+      lastRouteId = '';
+      lastTripStopKey = '';
       announced.clear();
       if (arrivalSpeaking) {
         // 不清占麦：让 speak 的 Promise 正常落定后再更新状态；也不调 onSilence。
@@ -582,6 +709,7 @@ export function createAnnouncer(options) {
       onView(view);
       return;
     }
+    hadTrip = true;
 
     // 不能播分两档：
     //   silent：自动播报关了 / 游戏画面不在前台 → 立刻停声、清排队；
@@ -621,32 +749,95 @@ export function createAnnouncer(options) {
     // 目标站还是同一站，announced / lastStopKey 必须保留，否会把同一站再报一遍。
     const tripRouteKey = trip.routeKey ?? '';
     const nextLegKey = legKeyOf(trip);
+    const stageAdvanced =
+      lastStage >= 0 &&
+      trip.stageIndex > lastStage &&
+      trip.stageCount === lastStageCount &&
+      trip.routeId === lastRouteId;
+    /**
+     * 换段这一瞬上一段已进站（进过 80 m）但还没播到站：留下旧站快照，稍后补播。
+     * 必须是上一段正在追的目标站（lastTripStopKey），别把路过站当到站。
+     */
+    const missedArrival =
+      stageAdvanced && reached && !reached.arrived && reached.stageIndex < trip.stageIndex && reached.stopKey === lastTripStopKey
+        ? reached
+        : null;
+    // 换段竞态：宿主先推进段号（站名已是下一段终点），route 还是上一段旧路线。
+    // 新站名配旧路线/旧站节点会把旧站旁的 460 m 误当成下一段终点报 approaching
+    // （实机 12-22 18:50：柏林换段后 0.26 秒内对罗斯托克误报 460 m）。先挂起等新路线。
+    if (stageAdvanced && !stageHold && tripRouteKey === routeKey) {
+      stageHold = { routeKey: tripRouteKey, at: t, stageIndex: trip.stageIndex };
+      log(`换段等新路线 · 段=${trip.stageIndex + 1}/${trip.stageCount} · 站=${trip.slug || '(无站名)'}`);
+    }
     if (nextLegKey !== legKey) {
-      // 换段竞态：宿主先推进 stage（段号/目标已变）而 route 还是上一段旧路线，
-      // 此时 reached 要留着继续拦住旧路线残影，等 routeKey 变化再清。
-      const staleRace =
-        !!reached &&
-        reached.routeKey === tripRouteKey &&
-        reached.stopNode === trip.stopNode &&
-        reached.stageIndex < trip.stageIndex;
-      legKey = nextLegKey;
-      announced.clear();
-      lastStopKey = null;
-      lastAt = 0;
-      pending = null;
-      thinWarned = false;
-      if (!staleRace) reached = null;
+      // 段信息晚到（段=0/0 → 段=1/3 或 1/1）不是换段：保留已播去重 / 排队状态，
+      // 否则路线中途补全 schedule 会把已播记录清掉，甚至触发欢迎语重播（实机 12-23 11:34:36）。
+      const stageRefined =
+        legKey !== '' &&
+        lastStage < 0 &&
+        lastStageCount <= 0 &&
+        trip.stageIndex === 0 &&
+        trip.stageCount > 0 &&
+        lastRouteId === (trip.routeId ?? '');
+      if (stageRefined) {
+        legKey = nextLegKey;
+      } else {
+        // 换段竞态：宿主先推进 stage（段号/目标已变）而 route 还是上一段旧路线，
+        // 此时 reached 要留着继续拦住旧路线残影，等 routeKey 变化再清。
+        const staleRace =
+          !!reached &&
+          reached.routeKey === tripRouteKey &&
+          reached.stopNode === trip.stopNode &&
+          reached.stageIndex < trip.stageIndex;
+        legKey = nextLegKey;
+        announced.clear();
+        lastStopKey = null;
+        lastAt = 0;
+        pending = null;
+        afterWelcome = null;
+        thinWarned = false;
+        if (!staleRace) reached = null;
+      }
     }
     if (tripRouteKey !== routeKey) {
       routeKey = tripRouteKey;
       reached = null;
+      if (stageHold) {
+        stageHold = null;
+        log(`换段新路线已到 · 段=${trip.stageIndex + 1}/${trip.stageCount}`);
+      }
     }
+    if (stageHold && t - stageHold.at > STAGE_HOLD_MS) {
+      // 宿主迟迟不刷新路线（或两段确实共用同一条路线）：不能一直哑着，超时恢复判定。
+      log(`换段等新路线超时 · 恢复判定 · 段=${trip.stageIndex + 1}/${trip.stageCount}`);
+      stageHold = null;
+      reached = null;
+    }
+    lastStage = trip.stageIndex;
+    lastStageCount = trip.stageCount;
+    lastRouteId = trip.routeId ?? '';
+    lastTripStopKey = stopKeyOf(trip);
 
-    // 记录"已到达当前站"的快照（暂停时也要记，恢复后照样能认出换段竞态）。
+    // 记录"已进站"的快照（暂停时也要记，恢复后照样能认出换段竞态）。
     // 同一路线同一节点只记第一次到达的段号，段号后来推进了但路线没换 → eventOf 暂缓判定。
-    if (trip.passed || (trip.metres <= ARRIVE_STOP_M && stoppedNow(trip))) {
+    // 不要求"停稳"才记：滚动进站/滚动停靠时宿主先换段也能认出旧站残影。
+    if (trip.passed || trip.metres <= ARRIVE_STOP_M) {
       if (!reached || reached.routeKey !== tripRouteKey || reached.stopNode !== trip.stopNode) {
-        reached = { routeKey: tripRouteKey, stopNode: trip.stopNode, stageIndex: trip.stageIndex };
+        const stopKey = stopKeyOf(trip);
+        const kind = trip.isLast && finalLeg(trip) ? 'finish' : 'arrive';
+        reached = {
+          routeKey: tripRouteKey,
+          stopNode: trip.stopNode,
+          stageIndex: trip.stageIndex,
+          stopKey,
+          slug: trip.slug,
+          name: trip.name,
+          kind,
+          arrived: announced.has(`${stopKey}:${kind}`),
+          metres: Math.max(0, Math.round(trip.metres)),
+          stopIndex: trip.stopIndex,
+          stopCount: trip.stopCount,
+        };
       }
     }
 
@@ -656,9 +847,9 @@ export function createAnnouncer(options) {
       lastSilent = true;
       lastPaused = false;
       lastCanPlay = false;
-      pending = null;
-      // 静音会停声：清掉占麦状态，否则恢复后旧的 playingUntil 会挡住新播报，
+      // 清掉排队（并记一行谁被丢了）；静音会停声：清掉占麦状态，否则恢复后旧的 playingUntil 会挡住新播报，
       // 旧播放的 Promise 落定时也不该再改状态。
+      discardPending(`静音（enabled=${enabled} shown=${trip.shown}）`);
       clearPlaying();
       if (playable) {
         playable = false;
@@ -669,6 +860,8 @@ export function createAnnouncer(options) {
     }
 
     if (paused) {
+      // 换段时正好暂停（如公交站面板点「下车乘客」）：把没播的到站留到恢复后补播。
+      if (missedArrival) deferredArrival = missedArrival;
       // 暂停只拦住"新的播报"：不清 pending、不清占麦、不调 onSilence，正在播的片段照常播完；
       // 排队的等恢复后照常走 stillValid 判定，过期就放弃，不过期就补播。
       if (!lastPaused) log('游戏暂停 · 不发起新播报（正在播的照常播完）');
@@ -686,6 +879,16 @@ export function createAnnouncer(options) {
       lastCanPlay = true;
       log('恢复可播');
     }
+    // 换段前已进站却没播的到站播报：在离开旧站前补上（用旧站自己的站名与站序）。
+    const missedStop = deferredArrival ?? missedArrival;
+    deferredArrival = null;
+    if (missedStop) recoverArrival(missedStop, t);
+    if (stageHold) {
+      // 换段后新路线还没到：除上面补播到站外，不按旧路线判定新段的距离事件。
+      if (pending && pending.recovered) flush(t);
+      onView(view);
+      return;
+    }
     if (!stopsTrustworthy(trip) && !thinWarned) {
       // 只有路线终点兜底（宿主没给站表）时留一行：告诉以后看日志的人"这一单是直达单"，
       // 不是插件坏了。播报本身照常按距离走，不会因为缺站表就不说话。
@@ -697,19 +900,36 @@ export function createAnnouncer(options) {
     // routeId 为空时同一订单的各段只能靠 站数|段数 认出来（不能再用 tripKeyOf，它含 routeKey）。
     const orderKey = trip.routeId || `order:${trip.stopCount}|${trip.stageCount}`;
     if (welcomeOn && welcomeRoute !== orderKey) {
-      // 同一订单中途改道导致 routeId / 站数变化：段号没有回退（>= 欢迎时所在段）就不重播。
+      // 同一订单中途改道/信息补全导致 routeId / 站数变化：段号没有回退就不重播。
+      // welcomeStageCount <= 0 表示欢迎时行程信息还没下发（段数未知），之后补全成实际段数
+      // 仍是同一单（实机 12-22 19:41 段=0/0 → 19:42 段=1/3，不能重新寒暄一遍）。
       const sameOrder =
         welcomeRoute !== null &&
-        welcomeStageCount > 0 &&
-        trip.stageCount === welcomeStageCount &&
+        (welcomeStageCount <= 0 || trip.stageCount === welcomeStageCount) &&
         trip.stageIndex >= welcomeStageIndex;
       if (sameOrder) {
         welcomeRoute = orderKey;
         welcomeWaitKey = '';
+        if (trip.stageCount > 0) welcomeStageCount = trip.stageCount;
+        if (trip.stageIndex > welcomeStageIndex) welcomeStageIndex = trip.stageIndex;
         log(`欢迎语 同单换路线不重播 · 段=${trip.stageIndex + 1}/${trip.stageCount}`);
       } else {
-        // 站名还没到（schedule 晚一点下发，或地图反查还在拉）：最多等 2 秒，一到就播。
-        if (!trip.slug) {
+        // 欢迎语说的是整条线路的最终目的地（多段班次的末段终点；schedule 缺失时由
+        // places.js 按路线末端节点坐标兜底），不是当前这一腿的下一站。
+        const hasDest = !!trip.destSlug;
+        const welcomeSlug = hasDest ? trip.destSlug : trip.slug;
+        const welcomeName = hasDest ? trip.destName || trip.destSlug : trip.name;
+        // 途经站（按行车顺序）：终点与下一站之外的中间站，欢迎语顺带播报「途经 A、B」。
+        const viaStops = Array.isArray(trip.via) ? trip.via : [];
+        /** @type {string[]} */
+        const via = [];
+        for (const entry of viaStops) {
+          const slug = typeof entry?.slug === 'string' ? entry.slug : '';
+          if (!/^[a-z0-9_-]+$/.test(slug) || slug === welcomeSlug || via.includes(slug)) continue;
+          via.push(slug);
+        }
+        // 目的地还没到（schedule 晚一点下发，或地图反查还在拉）：最多等 2 秒，一到就播。
+        if (!welcomeSlug) {
           if (welcomeWaitKey !== orderKey) {
             welcomeWaitKey = orderKey;
             welcomeWaitAt = t;
@@ -720,26 +940,36 @@ export function createAnnouncer(options) {
           }
           log(`欢迎语 等站名 ${((t - welcomeWaitAt) / 1000).toFixed(1)}s 未到，先播无站名版`);
         }
-        log(`欢迎语触发 · 站=${trip.slug || '(无站名)'}`);
+        const viaText = viaStops
+          .filter((entry) => entry && via.includes(entry.slug))
+          .map((entry) => (entry.name ? `${entry.name}(${entry.slug})` : entry.slug))
+          .join('、');
+        log(
+          `欢迎语触发 · 站=${welcomeSlug || '(无站名)'}${welcomeName && welcomeName !== welcomeSlug ? `(${welcomeName})` : ''}${
+            viaText ? ` · 途经=${viaText}` : ''
+          }`,
+        );
         welcomeWaitKey = '';
         welcomeRoute = orderKey;
         welcomeStageCount = trip.stageCount;
         welcomeStageIndex = trip.stageIndex;
         const welcomeStopKey = stopKeyOf(trip);
         announced.add('trip:welcome');
-        // 欢迎语第一句「本车开往 X」已覆盖首站 next「下一站 X」：把首站 next 记为已播，
-        // 否则下一 tick 触发的 next 要么在排队时直接替换掉 welcome（百步正在说时），
-        // 要么在 4.8 秒后顶掉欢迎语，把后面 20 秒安全提醒整段省掉。
-        announced.add(`${welcomeStopKey}:next`);
+        // 目的地与下一站同名（单段直达 / 最后一段）：欢迎语第一句「本车开往 X」已覆盖
+        // 首站 next「下一站 X」，把首站 next 记为已播，否则下一 tick 触发的 next 要么在
+        // 排队时替换掉 welcome，要么在 4.8 秒后顶掉欢迎语、省掉后面 20 秒安全提醒。
+        // 多段班次目的地 ≠ 下一站时不记，下一站的 next 仍照常播（两条信息不重复）。
+        if (!hasDest || trip.destSlug === trip.slug) announced.add(`${welcomeStopKey}:next`);
         pending = {
           kind: 'welcome',
           key: 'trip:welcome',
           stopKey: welcomeStopKey,
-          slug: trip.slug,
-          name: trip.name,
+          slug: welcomeSlug,
+          name: welcomeName,
           stopNode: trip.stopNode,
           queuedAt: t,
           form: 'full',
+          ...(via.length > 0 ? { via } : {}),
         };
         flush(t);
         onView(view);
@@ -751,11 +981,16 @@ export function createAnnouncer(options) {
     // 用户关掉的那一类不排队：不记 announced，换站/进提前量等事件下次照常判定，
     // 之后重新打开开关也不会补播已经错过的内容。
     if (kind && kindOn[kind] !== false) queue(kind, trip, t);
-    // 等太久、车已过站：先放弃，再谈播不播。
-    if (pending && !stillValid(pending, trip)) {
+    // 欢迎语结束后补播当时被挡下的首站 next（先过有效期，站已变/已过站就作废）。
+    if (!pending && afterWelcome && !playingActive && t >= playingUntil) {
+      pending = afterWelcome;
+      afterWelcome = null;
+    }
+    // 等太久、车已过站：先放弃，再谈播不播。换段补播的到站播报按旧站快照，不拿新腿判定。
+    if (pending && !pending.recovered && !stillValid(pending, trip)) {
       const job = pending;
       pending = null;
-      drop(job, '过期（站已变或已过站）');
+      drop(job, stopKeyOf(trip) !== job.stopKey ? '已换站' : '已过站或已进站');
     }
     flush(t);
     onView(view);
@@ -764,7 +999,9 @@ export function createAnnouncer(options) {
   return {
     tick,
     stop() {
-      pending = null;
+      discardPending('停止（卸载）');
+      stageHold = null;
+      hadTrip = false;
       playable = false;
       clearPlaying();
     },
@@ -772,7 +1009,7 @@ export function createAnnouncer(options) {
     setEnabled(value) {
       enabled = value;
       if (!value) {
-        pending = null;
+        discardPending('关闭自动播报');
         clearPlaying();
         if (playable) {
           playable = false;

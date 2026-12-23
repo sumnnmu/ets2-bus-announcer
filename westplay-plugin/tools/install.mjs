@@ -370,7 +370,7 @@ async function baibuPatchState(pluginsRoot) {
       clusterMarked = false;
     }
   }
-  const lanesFile = path.join(pluginsRoot, 'baibu', 'westplay-lanes-v3.js');
+  const lanesFile = path.join(pluginsRoot, 'baibu', 'westplay-lane-planner.js');
   if (await exists(lanesFile)) {
     try {
       lanesMarked = (await readFile(lanesFile, 'utf8')).includes(PATCH_MARKS.lanes);
