@@ -65,8 +65,6 @@ const ARRIVE_WAIT_MS = 4000;
 /** 日志里区分三种形态。 */
 const FORM_LABEL = { full: '', core: '(核心)', name: '(站名)' };
 const ARRIVE_METRES = 40;
-/** 车开过站多远还算"刚进站"，再远就不该补报到站了。 */
-const FINISH_GRACE_M = 60;
 
 /** @typedef {{routeKey: string, stopNode: number, stageIndex: number, stopKey: string, slug: string, name: string, kind: 'arrive'|'finish', arrived: boolean, metres: number, stopIndex: number, stopCount: number}} ReachedStop */
 /** @typedef {{kind: ClipKind, key: string, stopKey: string, slug: string, name: string, stopNode: number, queuedAt: number, form: 'full'|'core'|'name', recovered?: boolean, overdue?: boolean, metres?: number, stopIndex?: number, stopCount?: number, via?: string[]}} PendingJob */
@@ -203,6 +201,8 @@ export function createAnnouncer(options) {
   let lastRouteId = '';
   /** 上一帧的目标站身份：确认补播的到站就是当时正在追的站。 */
   let lastTripStopKey = '';
+  /** 欢迎语记「首站 next 已覆盖」时用的 stopKey；段信息晚到（0/0 → 1/N）后要跟着迁移。 */
+  let welcomeAnnouncedStopKey = '';
   let view = blankView();
   let lastYield = '';
   let playable = false;
@@ -234,6 +234,34 @@ export function createAnnouncer(options) {
     afterWelcome = null;
     deferredArrival = null;
     if (parts.length > 0) log(`播报丢弃 · 原因=${reason} · ${parts.join(' / ')}`);
+  }
+
+  /**
+   * 段信息晚到（段=0/0 补全成 1/N）时目标站身份会从 "-1||3" 变成 "0|<target>|3"。
+   * announced 的去重键、排队项都按 stopKey 拼前缀，不迁移就会把同一站当成新站，
+   * 紧接着再播一遍「下一站」（实机 12-24 12:06:19 与 12:06:25 相隔 6 秒重复播报 tallinn）。
+   * @param {string} oldKey
+   * @param {string} newKey
+   */
+  function remapStopKey(oldKey, newKey) {
+    if (!oldKey || oldKey === newKey) return;
+    const prefix = `${oldKey}:`;
+    for (const key of [...announced]) {
+      if (!key.startsWith(prefix)) continue;
+      announced.delete(key);
+      announced.add(`${newKey}:${key.slice(prefix.length)}`);
+    }
+    for (const job of [pending, afterWelcome]) {
+      if (!job || job.stopKey !== oldKey) continue;
+      const suffix = job.key.startsWith(prefix) ? job.key.slice(prefix.length) : job.kind;
+      job.stopKey = newKey;
+      job.key = `${newKey}:${suffix}`;
+    }
+    if (deferredArrival && deferredArrival.stopKey === oldKey) deferredArrival.stopKey = newKey;
+    if (reached && reached.stopKey === oldKey) reached.stopKey = newKey;
+    if (lastStopKey === oldKey) lastStopKey = newKey;
+    if (lastTripStopKey === oldKey) lastTripStopKey = newKey;
+    if (welcomeAnnouncedStopKey === oldKey) welcomeAnnouncedStopKey = newKey;
   }
 
   /** 声音已停（静音/暂停/卸载）：清掉占麦状态并作废旧播报 Promise 的回调。 */
@@ -394,9 +422,27 @@ export function createAnnouncer(options) {
    */
   function stillValid(job, trip) {
     if (stopKeyOf(trip) !== job.stopKey) return false;
-    if (job.kind === 'finish' || job.kind === 'arrive') return trip.passed || trip.metres <= FINISH_GRACE_M;
+    // 到站阈值与 eventOf 的入队条件一致（都是 ARRIVE_STOP_M = 80 m）：
+    // 旧逻辑这里只认 60 m，车停在 61–80 m 时 arrive 刚入队就被当成过期丢掉，
+    // 且 drop() 会把去重键写死，之后永远不会再播（实机 12-24 12:16 塔林站距 71 m）。
+    if (job.kind === 'finish' || job.kind === 'arrive') return trip.passed || trip.metres <= ARRIVE_STOP_M;
     if (job.kind === 'approaching') return !trip.passed && trip.metres > ARRIVE_METRES;
     return !trip.passed;
+  }
+
+  /**
+   * 放弃排队播报的具体原因（日志用）：别再一律写「已过站或已进站」，
+   * 车还差几十米、或距离又变远时，原因要说得清。
+   * @param {NonNullable<typeof pending>} job
+   * @param {NonNullable<ReturnType<import('./trip.js').readTrip>>} trip
+   */
+  function dropReason(job, trip) {
+    if (stopKeyOf(trip) !== job.stopKey) return '已换站';
+    if (trip.passed) return '已过站';
+    if (job.kind === 'finish' || job.kind === 'arrive') {
+      return `距站变远（${Math.round(trip.metres)}m）`;
+    }
+    return '已进站';
   }
 
   /**
@@ -565,7 +611,10 @@ export function createAnnouncer(options) {
 
     // 正常最多等 waitCap 就该播了。超过上限 4 秒还没播，说明被什么卡住了，记一行（每条只记一次，
     // 不依赖某一帧恰好落在固定时间窗里）。
-    const overdue = pending.queuedAt + waitCap + 4000;
+    // 计时从"上一条播完 / 自己入队"的较晚者起算：欢迎语带途经站实际可说 30 秒以上，
+    // 旧算法从 queuedAt 起算会在欢迎语刚播完、next 马上起播的同一毫秒误报「未播」。
+    const blockedFrom = Math.max(pending.queuedAt, playingUntil);
+    const overdue = blockedFrom + waitCap + 4000;
     if (t >= overdue && !pending.overdue) {
       pending.overdue = true;
       log(
@@ -780,6 +829,13 @@ export function createAnnouncer(options) {
         trip.stageCount > 0 &&
         lastRouteId === (trip.routeId ?? '');
       if (stageRefined) {
+        // 段号 -1 → 0 会让 stopKey 从 "-1||3" 变成 "0|target|3"：迁移去重键与排队项，
+        // 否则同一站会被当成新站再播一遍 next。旧身份可能还留在 lastStopKey / lastTripStopKey
+        // 或欢迎语记录的 next 键上，逐个迁移到新 stopKey。
+        const refinedStopKey = stopKeyOf(trip);
+        for (const oldKey of new Set([lastStopKey, lastTripStopKey, welcomeAnnouncedStopKey])) {
+          if (typeof oldKey === 'string' && oldKey) remapStopKey(oldKey, refinedStopKey);
+        }
         legKey = nextLegKey;
       } else {
         // 换段竞态：宿主先推进 stage（段号/目标已变）而 route 还是上一段旧路线，
@@ -954,6 +1010,7 @@ export function createAnnouncer(options) {
         welcomeStageCount = trip.stageCount;
         welcomeStageIndex = trip.stageIndex;
         const welcomeStopKey = stopKeyOf(trip);
+        welcomeAnnouncedStopKey = welcomeStopKey;
         announced.add('trip:welcome');
         // 目的地与下一站同名（单段直达 / 最后一段）：欢迎语第一句「本车开往 X」已覆盖
         // 首站 next「下一站 X」，把首站 next 记为已播，否则下一 tick 触发的 next 要么在
@@ -990,7 +1047,7 @@ export function createAnnouncer(options) {
     if (pending && !pending.recovered && !stillValid(pending, trip)) {
       const job = pending;
       pending = null;
-      drop(job, stopKeyOf(trip) !== job.stopKey ? '已换站' : '已过站或已进站');
+      drop(job, dropReason(job, trip));
     }
     flush(t);
     onView(view);

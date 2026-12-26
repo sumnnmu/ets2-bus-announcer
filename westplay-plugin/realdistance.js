@@ -31,6 +31,8 @@ const ALONG_LIMIT_M = 40;
 const COORD_CELL = 10000;
 const MAX_SAVED_CELLS = 64;
 const SAVED_KEY = 'realScale';
+/** 路线重排瞬间 routeShown 滞后时，轨迹距离最多沿用上一帧这么久（避免 1.5 km 掉成 376 m）。 */
+const TRACK_HOLD_MS = 1500;
 /** 区域记忆结构版本：v2 起改为 10 km 格；旧的 100 km 格（v1）不再读取，避免旧城内比例污染。 */
 const SAVED_VERSION = 2;
 
@@ -188,6 +190,7 @@ function pointOf(position) {
  *   hasMap?: () => boolean,
  *   log?: (message: string) => void,
  *   storage?: {get?: (key: string, fallback?: any) => any, set?: (key: string, value: any) => void},
+ *   now?: () => number,
  * }} [options]
  */
 export function createRealDistance(options = {}) {
@@ -195,6 +198,7 @@ export function createRealDistance(options = {}) {
   const hasMap = options.hasMap ?? (() => false);
   const log = options.log ?? (() => {});
   const storage = options.storage;
+  const now = options.now ?? (() => Date.now());
 
   /** @type {{length: number, locate: (x: number, z: number, limit?: number) => number | null, alongOf: (x: number, z: number, limit?: number) => number | null} | null} */
   let track = null;
@@ -219,8 +223,25 @@ export function createRealDistance(options = {}) {
   const savedCells = {};
   let savedLoaded = false;
   let savedLogged = '';
+  /** 最近一次轨迹测得的到站米数（含判定范围键与时刻）：地图折线短暂滞后时沿用。 */
+  let heldTrack = /** @type {{key: string, value: number, at: number} | null} */ (null);
   /** 当前比例来自区域记忆、还没被本路线的实测替换：第一个新样本直接换掉，不与记忆值做 EMA。 */
   let fromSaved = false;
+
+  /**
+   * 轨迹沿用范围键：同一段目标站 + 同一路线终点。
+   * 换段（目标站变了）或换单（终点变了）立即失效，不会把上一站/上一段的 0 m 带到新一段。
+   * @param {any} state
+   */
+  function holdKeyOf(state) {
+    const stages = state?.schedule?.stages;
+    const index = finite(state?.coach?.currentStage);
+    const target = Array.isArray(stages) && index !== null ? String(stages[index]?.target ?? '') : '';
+    const nodes = state?.route?.nodes;
+    const end = pointOf(Array.isArray(nodes) ? nodes[nodes.length - 1]?.position : null);
+    const endKey = end ? `${Math.round(end[0] / 20)}:${Math.round(end[1] / 20)}` : '';
+    return `${target}|${endKey}`;
+  }
 
   /** @param {number} x @param {number} z */
   const cellOf = (x, z) => `${Math.round(x / COORD_CELL)}:${Math.round(z / COORD_CELL)}`;
@@ -399,6 +420,7 @@ export function createRealDistance(options = {}) {
     const telemetry = state?.telemetry;
     const tx = finite(telemetry?.x);
     const tz = finite(telemetry?.z);
+    const holdKey = holdKeyOf(state);
     if (track && tx !== null && tz !== null) {
       const point = pointOf(state?.route?.nodes?.[info.stop]?.position);
       if (point) {
@@ -407,10 +429,19 @@ export function createRealDistance(options = {}) {
           const stopAt = track.alongOf(point[0], point[1]);
           if (stopAt !== null) {
             lastSource = 'track';
-            return Math.max(0, stopAt - at);
+            const value = Math.max(0, stopAt - at);
+            heldTrack = { key: holdKey, value, at: now() };
+            return value;
           }
         }
       }
+    }
+    // 宿主重算路线后 routeShown 常滞后一两帧：同一段里刚沿轨迹量到的距离先沿用，
+    // 别瞬间退回 map 比例（实机 12-24 12:26:12：2414→2644 m(track) 突然变 376 m(map)，
+    // 再回 1488 m(track)，高速时足以误触发 approaching）。
+    if (heldTrack && heldTrack.key === holdKey && now() - heldTrack.at <= TRACK_HOLD_MS) {
+      lastSource = 'track';
+      return heldTrack.value;
     }
     const game = Math.max(0, finite(info.gameMetres) ?? 0);
     const info2 = scaleInfo();

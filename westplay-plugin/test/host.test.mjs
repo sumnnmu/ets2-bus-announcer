@@ -909,4 +909,76 @@ assert.ok(removed.includes('wp-coach-until'), '卸载要撤掉"我们在说话"�
   storage.delete('westplay.plugins.baibu.settings');
 }
 
+// 多段班次换段时 route.coachStops 递减（4→3→2→1）：不能当成新单记「行程结束」、重播欢迎语
+// （实机 12-24 12:16 / 12:29 / 12:43：先前按 站数相等 判同单，每换一段都误收口）
+{
+  FakeAudio.autoEnd = true;
+  storage.delete('wp-voice-busy');
+  storage.delete('baibu-cluster');
+  storage.delete('westplay.plugins.baibu.settings');
+  const hostShrink = makeHost();
+  hostShrink.settings.set('welcome', true);
+  const stage = (slug, name) => ({
+    source: 'bus_stop.city.prev',
+    sourceName: '上一站',
+    target: `bus_stop.city.${slug}`,
+    targetName: name,
+  });
+  const stages = [
+    stage('tallinn', '塔林'),
+    stage('parnu', '派尔努'),
+    stage('valmiera', '瓦尔米耶拉'),
+    stage('panevezys', '帕涅韦日斯'),
+    stage('kaunas', '考纳斯'),
+  ];
+  const mkRoute = (stopCount, shift) => ({
+    id: '',
+    nodes: Array.from({ length: stopCount + 1 }, (_, i) => ({ position: [shift + i * 100, 0], forward: [1, 0] })),
+    distances: Array.from({ length: stopCount + 1 }, (_, i) => (stopCount - i) * 10000),
+    coachStops: Array.from({ length: stopCount }, (_, i) => i + 1),
+  });
+  const legState = (route, stageIndex) => ({
+    telemetry: { paused: false, speed: 12, x: 0, z: 0 },
+    gameShown: true,
+    route,
+    routeNext: 0,
+    coach: { currentStage: stageIndex, stageCount: 5, coachStops: route.coachStops },
+    schedule: { stages },
+  });
+  const leg1Route = mkRoute(4, 0);
+  const route2 = mkRoute(3, 6000);
+  const route3 = mkRoute(2, 12000);
+  const route4 = mkRoute(1, 18000);
+  hostShrink.store.state = legState(leg1Route, 0);
+  const teardown = mod.activate(hostShrink, { tripGapMs: 600 });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const welcomeCount = () => hostShrink.logs.filter((line) => line.includes('播报 welcome')).length;
+  assert.equal(welcomeCount(), 1, '第 1/5 段欢迎语先播一次');
+
+  // 换段竞态：宿主先推进段号到 2/5，route 还是上一段旧路线
+  hostShrink.store.set(legState(leg1Route, 1));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.ok(
+    hostShrink.logs.some((line) => line.includes('换段等新路线') && line.includes('段=2/5')),
+    '换段旧路线残影要挂起等新路线',
+  );
+  assert.ok(!hostShrink.logs.some((line) => line.includes('行程结束')), '旧路线残影帧不能记行程结束');
+
+  // 新路线下发：站数由 4 递减到 3
+  hostShrink.store.set(legState(route2, 1));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.ok(hostShrink.logs.some((line) => line.includes('换段新路线已到')), '新路线到了恢复判定');
+  assert.ok(!hostShrink.logs.some((line) => line.includes('行程结束')), '站数 4→3 换段不能记行程结束');
+  assert.equal(welcomeCount(), 1, '站数 4→3 换段不能重播欢迎语');
+
+  // 继续换段：站数 3→2、2→1
+  hostShrink.store.set(legState(route3, 2));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  hostShrink.store.set(legState(route4, 3));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.ok(!hostShrink.logs.some((line) => line.includes('行程结束')), '站数递减换段都不能记行程结束');
+  assert.equal(welcomeCount(), 1, '欢迎语整单只播一次，递减换段不重播');
+  teardown();
+}
+
 console.log('host.test.mjs 全部通过');

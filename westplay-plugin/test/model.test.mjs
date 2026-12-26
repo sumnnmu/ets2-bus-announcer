@@ -2865,3 +2865,192 @@ assert.deepEqual(noName, [{ kind: 'welcome', slug: '' }], '2 秒还没到就播�
     '播报行仍写明超时原因',
   );
 }
+
+// ---------- 1.8.14：播报日志审查（实机 12-24 12:06 / 12:16 / 12:26 / 12:29） ----------
+
+// 到站判定与排队有效期统一为 80 m：停在 71 m 的 arrive 不能刚入队就被丢掉
+{
+  let t = 1_500_000;
+  const events = [];
+  const logs = [];
+  const a = createAnnouncer({
+    speak: (kind, name) => events.push({ kind, slug: name.slug }),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => t,
+    log: (line) => logs.push(line),
+  });
+  a.tick({ ...trip, metres: 5000, speed: 20 });
+  t += 2000;
+  a.tick({ ...trip, metres: 300, speed: 15 });
+  t += 3000;
+  a.tick({ ...trip, metres: 71, speed: 0 });
+  assert.deepEqual(
+    events.map((e) => e.kind),
+    ['next', 'approaching', 'arrive'],
+    '停在距站 71 m 也要播 arrive',
+  );
+  assert.ok(!logs.some((line) => line.includes('播报放弃 arrive')), '71 m 的 arrive 不能被当成过期丢掉');
+
+  // 排队期间真的离开站点（距站变远）才放弃，原因写明当前距离而不是「已过站或已进站」
+  let t2 = 1_520_000;
+  const dropLogs = [];
+  const b = createAnnouncer({
+    speak: () => {},
+    shouldYield: () => ({ yield: true, reason: 'baibu-arrive' }),
+    now: () => t2,
+    log: (line) => dropLogs.push(line),
+  });
+  b.tick({ ...trip, metres: 71, speed: 0 });
+  assert.ok(!dropLogs.some((line) => line.includes('播报放弃 arrive')), '刚进站先等百步说完，不放弃');
+  t2 += 250;
+  b.tick({ ...trip, metres: 300, speed: 5 });
+  assert.ok(
+    dropLogs.some((line) => line.includes('播报放弃 arrive') && line.includes('原因=距站变远（300m）')),
+    '离站放弃要写清距站变远与当前距离',
+  );
+  assert.ok(!dropLogs.some((line) => line.includes('已过站或已进站')), '不再用笼统的过站原因');
+}
+
+// 段信息晚到（0/0 → 1/5）后同一站 next 不能重播（实机 12-24 12:06:19 / 12:06:25）
+{
+  let t = 1_550_000;
+  const stage = (slug, name) => ({ target: `bus_stop.city.${slug}`, targetName: name });
+  const route = {
+    id: '',
+    nodes: [{ position: [0, 0] }, { position: [1000, 0] }, { position: [2000, 0] }, { position: [3000, 0] }, { position: [4000, 0] }],
+    paths: [],
+    distances: [190000, 150000, 100000, 50000, 0],
+    coachStops: [1, 2, 3, 4],
+  };
+  const baseState = {
+    telemetry: { paused: false, speed: 10, x: 0, z: 0 },
+    gameShown: true,
+    route,
+    routeNext: 0,
+    coach: { currentStage: -1, stageCount: 0, coachStops: [1, 2, 3, 4] },
+    schedule: null,
+  };
+  const stages = [stage('tallinn', '塔林'), stage('parnu', '派尔努'), stage('valmiera', '瓦尔米耶拉'), stage('panevezys', '帕涅韦日斯'), stage('kaunas', '考纳斯')];
+  const unknown = {
+    ...readTrip(baseState),
+    slug: 'tallinn',
+    name: '塔林',
+    destSlug: 'kaunas',
+    destName: '考纳斯',
+  };
+  assert.equal(unknown.stageIndex, -1);
+  assert.equal(unknown.stopCount, 4);
+  const events = [];
+  const a = createAnnouncer({
+    speak: (kind) => events.push(kind),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => t,
+    durationOf: () => 0,
+    minGapMs: 0,
+    welcome: true,
+  });
+  a.tick(unknown);
+  t += 250;
+  a.tick(unknown);
+  assert.deepEqual(events, ['welcome', 'next'], '段未知时先播欢迎语与首站 next');
+  t += 250;
+  const refined = readTrip({
+    ...baseState,
+    coach: { currentStage: 0, stageCount: 5, coachStops: [1, 2, 3, 4] },
+    schedule: { stages },
+  });
+  assert.equal(refined.stageIndex, 0);
+  assert.notEqual(refined.stopKey, unknown.stopKey, '段信息补全后 stopKey 会变');
+  a.tick(refined);
+  assert.deepEqual(events, ['welcome', 'next'], '段信息补全不能把同一站的 next 再播一遍');
+}
+
+// 欢迎语带途经站实际可说 30 秒以上：等到它说完才播的 next 不算「排队未播」卡住
+{
+  let t = 1_600_000;
+  const events = [];
+  const logs = [];
+  const a = createAnnouncer({
+    speak: (kind) => events.push(kind),
+    shouldYield: () => ({ yield: false, reason: 'clear' }),
+    now: () => t,
+    durationOf: (kind) => (kind === 'welcome' ? 32_000 : 1800),
+    log: (line) => logs.push(line),
+    welcome: true,
+  });
+  const multi = {
+    ...trip,
+    slug: 'tallinn',
+    name: '塔林',
+    destSlug: 'kaunas',
+    destName: '考纳斯',
+    stopNode: 1,
+    stopIndex: 0,
+    stopCount: 4,
+    isLast: false,
+    stageIndex: 0,
+    stageCount: 5,
+    stageTarget: 'bus_stop.city.tallinn',
+  };
+  a.tick({ ...multi, metres: 9551 });
+  t += 1000;
+  a.tick({ ...multi, metres: 9550 });
+  assert.deepEqual(events, ['welcome'], '欢迎语播放期间 next 先等着');
+  t += 32_000;
+  a.tick({ ...multi, metres: 9500 });
+  assert.deepEqual(events, ['welcome', 'next'], '欢迎语说完后照常补播 next');
+  assert.ok(!logs.some((line) => line.includes('排队 ')), '等上一条欢迎语说完不算排队卡住，不误报');
+}
+
+// 路线重排瞬间 routeShown 滞后：同一段沿用上一帧轨迹距离，不退回 map 估算
+{
+  let clock = 0;
+  const routeA = {
+    id: '',
+    nodes: [{ position: [0, 0] }, { position: [1000, 0] }, { position: [3000, 0] }],
+    paths: [],
+    distances: [57000, 38000, 0],
+    coachStops: [1, 2],
+  };
+  const shown = { route: routeA, spans: [[[0, 0], [1000, 0], [3000, 0]]] };
+  const map = { routeShown: shown, data: { scale: 19 } };
+  const real = createRealDistance({ getMap: () => map, now: () => clock });
+  const drive = (route, target = 'bus_stop.city.olhao') => ({
+    telemetry: { paused: false, navigationDistance: 57000, navigationTime: 60, x: 500, z: 0 },
+    gameShown: true,
+    route,
+    routeNext: 0,
+    coach: { currentStage: 0, stageCount: 1, coachStops: route.coachStops },
+    schedule: { stages: [{ target, targetName: '奥良' }] },
+  });
+  const first = readTrip(drive(routeA), real);
+  assert.equal(first.metres, 500);
+  assert.equal(first.metresSource, 'track');
+
+  const routeB = {
+    ...routeA,
+    nodes: [{ position: [0, 0] }, { position: [1200, 0] }, { position: [3000, 0] }],
+  };
+  clock += 300;
+  const mid = readTrip(drive(routeB), real);
+  assert.equal(mid.metresSource, 'track', '重排滞后期间沿用轨迹距离');
+  assert.equal(mid.metres, 500, '不能瞬间掉成 map 估算的 200 m');
+
+  map.routeShown = { route: routeB, spans: [[[0, 0], [1200, 0], [3000, 0]]] };
+  const fresh = readTrip(drive(routeB), real);
+  assert.equal(fresh.metresSource, 'track');
+  assert.equal(fresh.metres, 700, '新路线折线追上后按新几何计算');
+
+  // 换成别的目标站（换段）不沿用旧目标的轨迹距离
+  map.routeShown = shown;
+  clock += 300;
+  const legChanged = readTrip(drive(routeB, 'bus_stop.city.parnu'), real);
+  assert.equal(legChanged.metresSource, 'map', '换段不能沿用上一段的轨迹距离');
+
+  // 同一段里折线一直没回来，超过 1.5 秒也要回落 map 比例
+  clock += 300;
+  readTrip(drive(routeB), real);
+  clock += 2000;
+  const expired = readTrip(drive(routeB), real);
+  assert.equal(expired.metresSource, 'map', '沿用超过 1.5 秒必须回落');
+}

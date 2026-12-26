@@ -23,11 +23,14 @@ host.style.height = `${height}px`;
 host.style.setProperty('--content-left', `${shot.left ?? 0}px`);
 host.style.setProperty('--edge', `${shot.edge ?? 0}px`);
 
+const targetMetres = shot.empty ? 0 : shot.metres ?? (shot.last ? 260 : 5600);
+// 模拟「刚接单时离下一站更远」：先喂一个更早的剩余距离，再落到当前值，路线轨才会算出本腿进度。
+const legStart = shot.empty ? 0 : shot.legStart ?? targetMetres * (shot.last ? 10 : 2);
 const state = {
   active: shot.empty !== true,
   paused: shot.paused === true,
   shown: shot.empty !== true,
-  metres: shot.empty ? 0 : shot.metres ?? (shot.last ? 260 : 5600),
+  metres: legStart,
   stopIndex: shot.last ? 2 : 0,
   stopCount: 3,
   isLast: shot.last === true,
@@ -70,6 +73,12 @@ const ctx = {
 
 const api = { log: (value) => console.log(value), asset: (path) => `../${path}` };
 createAppPage(api, ctx)(host);
+if (legStart !== targetMetres) {
+  setTimeout(() => {
+    state.metres = targetMetres;
+    emit();
+  }, 80);
+}
 
 const note = document.getElementById('note');
 if (note) {

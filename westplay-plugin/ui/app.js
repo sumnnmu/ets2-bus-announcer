@@ -70,6 +70,66 @@ function makeBusMark(doc) {
   return svg;
 }
 
+/**
+ * 通用线条图标（16×16 网格，描边 currentColor）。和 makeBusMark 一样对假 DOM 友好：
+ * 拿不到 createElementNS 就返回 null，界面退回纯文字，绝不为装饰图标把整页带崩。
+ * @param {Document} doc
+ * @param {string} className
+ * @param {string[]} paths
+ */
+function makeIcon(doc, className, paths) {
+  if (typeof doc.createElementNS !== 'function') return null;
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(NS, 'svg');
+  svg.setAttribute('class', `ca-ico ${className}`);
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of paths) {
+    const path = doc.createElementNS(NS, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.4');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+/** 图标路径表。 */
+/** @type {Record<string, string[]>} */
+const ICON = {
+  speed: ['M2.8 12a5.6 5.6 0 1 1 10.4 0', 'M8 11.4l2.7-4'],
+  route: ['M4 13.6V3M4 3.4h7.4l-1.7 2.5 1.7 2.5H4'],
+  voice: ['M2.8 6.4h2.4L8.2 4v8L5.2 9.6H2.8z', 'M10.6 6.1a3 3 0 0 1 0 3.8', 'M12.7 4.2a5.6 5.6 0 0 1 0 7.6'],
+  pause: ['M5.6 4v8M10.4 4v8'],
+  play: ['M5.6 3.9l6 4.1-6 4.1z'],
+  speaker: ['M2.8 6.4h2.4L8.2 4v8L5.2 9.6H2.8z', 'M10.6 6.1a3 3 0 0 1 0 3.8'],
+  bell: ['M3.6 11.2h8.8l-1.1-1.6V7.2a3.3 3.3 0 0 0-6.6 0v2.4z', 'M6.7 13a1.4 1.4 0 0 0 2.6 0'],
+  swap: ['M3 5h10M10.6 2.6L13 5l-2.4 2.4M13 11H3M5.4 8.6L3 11l2.4 2.4'],
+  sliders: ['M3 5h10M3 11h10', 'M6 3.4v3.2M10 9.4v3.2'],
+};
+
+/**
+ * 带图标 + 文案的按钮：图标在左、文字在右（图标拿不到时就是纯文字按钮）。
+ * 文案单独放 span 里，paint 改字时不会把图标一起清掉。
+ * @param {Document} doc
+ * @param {string} className
+ * @param {string} label
+ * @param {string[]} iconNames
+ */
+function iconButton(doc, className, label, iconNames) {
+  const btn = /** @type {HTMLButtonElement} */ (el(doc, 'button', className));
+  btn.setAttribute('type', 'button');
+  for (const name of iconNames) {
+    const icon = makeIcon(doc, `ca-ico-${name}`, ICON[name] || []);
+    if (icon) btn.appendChild(icon);
+  }
+  btn.appendChild(el(doc, 'span', 'ca-btn-label', label));
+  return btn;
+}
+
 /** 让路原因 → 司机看得懂的三个状态，不显示 baibu-turn 这类内部词。 */
 /** @type {Record<string, string>} */
 const YIELD_LABEL = {
@@ -92,11 +152,11 @@ function yieldLabel(snap) {
   return YIELD_LABEL[snap.yield] || '可播报';
 }
 
-/** 设置页「播报」分组里可单独开关的自动播报类型。 */
+/** 设置页「播报」分组里可单独开关的自动播报类型。文案要短：车机贴图放大字号后一行放不下 19 个字。 */
 const KIND_OPTIONS = [
   { key: 'next', label: '下一站', hint: '目标站变化时播「下一站 X」' },
   { key: 'approaching', label: '即将到站', hint: '进入提前距离时播「即将到站」' },
-  { key: 'terminal_soon', label: '终点预告', hint: '最后一段快到终点时播「即将到达终点站」' },
+  { key: 'terminal_soon', label: '终点预告', hint: '最后一段播「即将到达终点站」' },
   { key: 'arrive', label: '中途到站', hint: '中途站停稳后播「到了」' },
   { key: 'finish', label: '终点到达', hint: '终点站停稳后播「终点站到了」' },
 ];
@@ -235,8 +295,7 @@ export function createAppPage(api, ctx) {
       const pillText = el(doc, 'b', '', '—');
       pill.append(dot, pillText);
 
-      const gear = el(doc, 'button', 'ca-gear', '设置');
-      gear.setAttribute('type', 'button');
+      const gear = iconButton(doc, 'ca-gear', '设置', ['sliders']);
       gear.setAttribute('aria-expanded', 'false');
       headRight.append(pill, gear);
       head.appendChild(headRight);
@@ -266,6 +325,10 @@ export function createAppPage(api, ctx) {
 
       const track = el(doc, 'div', 'ca-track');
       const trackLine = el(doc, 'div', 'ca-track-line');
+      // 这两个元素跨帧复用：路线没换时不重建，只改宽度/位置，CSS 过渡才能连贯地走。
+      const trackFill = el(doc, 'i', 'ca-track-fill');
+      const trackPos = el(doc, 'i', 'ca-track-pos');
+      trackPos.hidden = true;
       track.hidden = true;
 
       // 协作补丁未生效（多半是百步升级覆盖了补丁）：主屏直接提示，不用翻日志。
@@ -277,29 +340,33 @@ export function createAppPage(api, ctx) {
       // ---- 三格统计 ----
       const stats = el(doc, 'div', 'ca-stats');
       /** @param {string} label */
-      const stat = (label) => {
+      /** @param {string} label @param {string} iconName */
+      const stat = (label, iconName) => {
         const box = el(doc, 'div', 'ca-stat');
-        box.appendChild(el(doc, 'span', 'ca-stat-label', label));
+        const caption = el(doc, 'span', 'ca-stat-label');
+        const mark = makeIcon(doc, 'ca-stat-ico', ICON[iconName] || []);
+        if (mark) caption.appendChild(mark);
+        caption.appendChild(el(doc, 'span', '', label));
+        box.appendChild(caption);
         const value = el(doc, 'b', 'ca-stat-value', '—');
         box.appendChild(value);
         stats.appendChild(box);
         return value;
       };
-      const speedValue = stat('当前速度');
-      const legValue = stat('本段');
-      const voiceValue = stat('语音协作');
+      const speedValue = stat('当前速度', 'speed');
+      const legValue = stat('本段', 'route');
+      const voiceValue = stat('语音协作', 'voice');
 
       // ---- 操作 ----
       const actions = el(doc, 'div', 'ca-actions');
-      const toggle = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn primary', '暂停播报'));
-      toggle.setAttribute('type', 'button');
-      const test = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn ghost', '试听这一段'));
-      test.setAttribute('type', 'button');
-      const chime = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn ghost', '提示音'));
-      chime.setAttribute('type', 'button');
-      const distMode = /** @type {HTMLButtonElement} */ (el(doc, 'button', 'ca-btn ghost', '距离：真实'));
-      distMode.setAttribute('type', 'button');
+      const toggle = iconButton(doc, 'ca-btn primary', '暂停播报', ['pause', 'play']);
+      toggle.setAttribute('title', '暂停或开启自动播报');
+      const test = iconButton(doc, 'ca-btn ghost', '试听这一段', ['speaker']);
+      const chime = iconButton(doc, 'ca-btn ghost', '提示音', ['bell']);
+      const distMode = iconButton(doc, 'ca-btn ghost', '距离：真实', ['swap']);
       distMode.setAttribute('aria-pressed', 'true');
+      const toggleLabel = /** @type {HTMLElement} */ (toggle.children[toggle.children.length - 1]);
+      const distLabel = /** @type {HTMLElement} */ (distMode.children[distMode.children.length - 1]);
       actions.append(toggle, test, chime, distMode);
 
       body.append(hero, stats, actions);
@@ -320,10 +387,18 @@ export function createAppPage(api, ctx) {
       settingsHead.appendChild(done);
       settingsInner.appendChild(settingsHead);
 
+      // 宽屏时设置分两栏（左：声音 + 播报；右：显示 + 状态），800×480 自动落回单栏。
+      const columns = el(doc, 'div', 'ca-settings-cols');
+      const soundCol = el(doc, 'div', 'ca-settings-col');
+      const stateCol = el(doc, 'div', 'ca-settings-col');
+      columns.append(soundCol, stateCol);
+      settingsInner.appendChild(columns);
+      let currentCol = soundCol;
+
       /** 分组标题：声音 / 播报 / 显示。同组的项挨在一起，不再被 auto-fit 拆到两列。 */
       /** @param {string} title */
       const group = (title) => {
-        settingsInner.appendChild(el(doc, 'h3', 'ca-group-title', title));
+        currentCol.appendChild(el(doc, 'h3', 'ca-group-title', title));
       };
 
       /**
@@ -341,7 +416,7 @@ export function createAppPage(api, ctx) {
         if (value) main.appendChild(value);
         wrap.appendChild(main);
         if (options.hint) wrap.appendChild(el(doc, 'small', 'ca-row-hint', options.hint));
-        settingsInner.appendChild(wrap);
+        currentCol.appendChild(wrap);
         return value;
       };
 
@@ -357,7 +432,7 @@ export function createAppPage(api, ctx) {
         text.appendChild(el(doc, 'span', 'ca-row-label', label));
         if (hint) text.appendChild(el(doc, 'small', 'ca-row-hint', hint));
         wrap.append(text, control);
-        settingsInner.appendChild(wrap);
+        currentCol.appendChild(wrap);
       };
 
       group('声音');
@@ -390,7 +465,7 @@ export function createAppPage(api, ctx) {
       approach.min = String(APPROACH_MIN);
       approach.max = String(APPROACH_MAX);
       approach.step = String(APPROACH_STEP);
-      const approachValue = /** @type {HTMLElement} */ (controlRow('提前播报距离', approach, {
+      const approachValue = /** @type {HTMLElement} */ (controlRow('提前距离', approach, {
         value: '600 m',
         hint: '进入该距离时播「即将到站」',
       }));
@@ -408,17 +483,21 @@ export function createAppPage(api, ctx) {
         kindInputs[item.key] = box;
       }
 
+      currentCol = stateCol;
       group('显示');
 
       const welcome = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
       welcome.type = 'checkbox';
-      switchRow('新单欢迎语', welcome, '接单后先播一段欢迎，默认关闭');
+      switchRow('新单欢迎语', welcome, '接单后先播欢迎语，默认关闭');
 
       const realDistance = /** @type {HTMLInputElement} */ (el(doc, 'input', 'ca-check'));
       realDistance.type = 'checkbox';
-      switchRow('真实米数', realDistance, '关闭后距离、剩余时间和提前量改用游戏原始米数');
+      switchRow('真实米数', realDistance, '关闭后距离与提前量用游戏原始米数');
 
-      group('状态');
+      // 「状态」6 行是排错卡片，默认折叠：字号放大后右列装不下，需要时点开、截图即可。
+      const diagBox = el(doc, 'details', 'ca-diag');
+      diagBox.appendChild(el(doc, 'summary', '', '状态 · 排错用'));
+      currentCol.appendChild(diagBox);
 
       /** 只读诊断行：排错时截这一张卡片即可。 @param {string} label */
       const diagRow = (label) => {
@@ -428,7 +507,7 @@ export function createAppPage(api, ctx) {
         const value = el(doc, 'span', 'ca-row-value wide', '—');
         main.appendChild(value);
         wrap.appendChild(main);
-        settingsInner.appendChild(wrap);
+        diagBox.appendChild(wrap);
         return value;
       };
       const diagCoop = diagRow('百步协作');
@@ -437,12 +516,12 @@ export function createAppPage(api, ctx) {
       const diagScale = diagRow('当前比例');
       const diagLast = diagRow('最近播报');
       const diagYield = diagRow('让路原因');
-      settingsInner.appendChild(
+      diagBox.appendChild(
         el(
           doc,
           'small',
           'ca-row-hint ca-diag-hint',
-          '自定义语音包：把同名 ogg 放到插件目录 custom/audio/ 下（如 custom/audio/parts/next.after.ogg），覆盖升级时保留。',
+          '自定义语音：同名 ogg 放 custom/audio/（如 parts/next.after.ogg），升级时保留。',
         ),
       );
 
@@ -451,10 +530,13 @@ export function createAppPage(api, ctx) {
       let trackKey = '';
       let lastStationKind = 'ca-station';
       let open = false;
+      /** 这一腿的进度基准：目标站第一次出现时的剩余距离当作起点，之后按剩余距离算走了多少。 */
+      let legPeak = { key: '', metres: 0 };
 
       /**
-       * 路线轨：三个锚点（起点 / 下一站 / 终点）+ 中间站小刻度。
-       * 只在站数、站序、站名变化时重建，其余帧不动 DOM。
+       * 路线轨：起点 → 下一站 → 终点，中间站只画刻度。
+       * 只在站数、站序、站名变化时重建，其余帧不动 DOM；
+       * 绿色进度条与白色位置点跨帧复用，由 paint 每帧改宽度/位置，过渡才连贯。
        * @param {any} snap
        */
       const paintTrack = (snap) => {
@@ -468,14 +550,13 @@ export function createAppPage(api, ctx) {
         track.textContent = '';
         if (!snap.active || count <= 1) {
           track.hidden = true;
+          trackPos.hidden = true;
           return;
         }
         track.hidden = false;
         track.appendChild(trackLine);
-        // 起点 → 下一站 这段走绿：末站时直接拉满。
-        const fill = el(doc, 'i', 'ca-track-fill');
-        fill.setAttribute('style', `width:${last ? 100 : 50}%`);
-        track.appendChild(fill);
+        track.appendChild(trackFill);
+        trackFill.setAttribute('style', 'width:0%');
 
         /** @type {Array<[number, string]>} */
         const nodes = last ? [[0, 'past'], [100, 'now']] : [[0, 'past'], [50, 'now'], [100, 'end']];
@@ -495,6 +576,8 @@ export function createAppPage(api, ctx) {
           }
         }
 
+        track.appendChild(trackPos);
+
         track.appendChild(el(doc, 'span', 'ca-track-label left', snap.sourceName || '起点'));
         if (last) {
           track.appendChild(el(doc, 'span', 'ca-track-label right now', `${snap.name || '终点'} · 终点`));
@@ -510,24 +593,39 @@ export function createAppPage(api, ctx) {
         const auto = snap.auto !== false;
         pill.classList.toggle('on', auto);
         pillText.textContent = auto ? '自动播报' : '已暂停';
-        toggle.textContent = auto ? '暂停播报' : '开启播报';
-        // 主操作永远是白底实心：暂停时它是"恢复播报"，更要点得着。
+        toggleLabel.textContent = auto ? '暂停播报' : '开启播报';
+        // 暂停时主按钮换成三角播放图标；主操作永远白底实心，更要点得着。
+        toggle.classList.toggle('off', !auto);
         toggle.classList.remove('ghost');
         test.disabled = !snap.active;
         chime.disabled = !snap.active;
         const real = snap.realDistance !== false;
-        distMode.textContent = real ? '距离：真实' : '距离：游戏';
+        distLabel.textContent = real ? '距离：真实' : '距离：游戏';
         distMode.setAttribute('aria-pressed', real ? 'true' : 'false');
 
         const count = Math.max(1, Number(snap.stopCount) || 1);
         const index = Math.max(0, Number(snap.stopIndex) || 0);
+        const last = index >= count - 1;
+        const metres = Number(snap.metres);
+        const approachLimit = Number(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
+        // 进入提前播报距离：主屏跟着进入"即将到站"状态，不用盯小字也能一眼看到。
+        const approaching =
+          !!snap.active && !snap.paused && snap.shown !== false && Number.isFinite(metres) && metres <= approachLimit;
+        const active = !!snap.active;
+        root.classList.toggle('ca-standby', !active);
+        root.classList.toggle('ca-paused', active && !!snap.paused);
+        root.classList.toggle('ca-approaching', approaching);
 
-        if (snap.active) {
+        /** 当前这一腿走了多少（0~1）。拿不到距离就停在起点不画。 */
+        let progress = 0;
+
+        if (active) {
+          const stateText = last ? (approaching ? '即将到达终点' : '下一站') : approaching ? '即将到站' : '下一站';
           eyebrow.textContent = snap.paused
             ? '游戏已暂停'
             : snap.shown === false
               ? '未在游戏中'
-              : `下一站 · 第 ${index + 1} 站 / 共 ${count} 站`;
+              : `${stateText} · 第 ${index + 1} 站 / 共 ${count} 站`;
 
           const stationText = snap.name || `第 ${index + 1} 站`;
           station.textContent = stationText;
@@ -547,6 +645,17 @@ export function createAppPage(api, ctx) {
           eta.textContent = formatEta(snap.metres, snap.speed);
           distbox.hidden = false;
 
+          // 进度：同一站里剩余距离第一次见到最大，之后每近一点绿色就往前长一点；
+          // 中途绕路距离变远时把基准抬高，进度往回退一点而不是卡死。
+          if (Number.isFinite(metres) && metres >= 0) {
+            const legKey = `${snap.slug || ''}|${snap.name || ''}|${index}|${count}`;
+            if (legPeak.key !== legKey) legPeak = { key: legKey, metres };
+            else if (metres > legPeak.metres) legPeak.metres = metres;
+            if (legPeak.metres > 0) progress = Math.min(1, Math.max(0, 1 - metres / legPeak.metres));
+          } else {
+            legPeak = { key: '', metres: 0 };
+          }
+
           const kmh = Number.isFinite(snap.speed) ? Math.round(snap.speed * 3.6) : null;
           // telemetry 里 speedLimit 也是 m/s，换算后再比，否则一直误报超速。
           const limit = Number.isFinite(snap.speedLimit) ? Math.round(snap.speedLimit * 3.6) : null;
@@ -563,8 +672,12 @@ export function createAppPage(api, ctx) {
 
           const voiceText = yieldLabel(snap);
           voiceValue.textContent = voiceText;
-          voiceValue.classList.toggle('ca-ok', voiceText !== '不让路');
+          // 绿 = 可播报，琥珀 = 正在让路，白 = 不让路。
+          voiceValue.classList.toggle('ca-ok', voiceText === '可播报');
+          voiceValue.classList.toggle('ca-warn', voiceText === '让路中');
         } else {
+          root.classList.remove('ca-paused', 'ca-approaching');
+          legPeak = { key: '', metres: 0 };
           eyebrow.textContent = '未在客运任务中';
           station.textContent = '待命';
           if (lastStationKind !== 'ca-station') {
@@ -582,15 +695,25 @@ export function createAppPage(api, ctx) {
           speedValue.classList.remove('ca-warn');
           legValue.textContent = '—';
           voiceValue.textContent = '—';
-          voiceValue.classList.remove('ca-ok');
+          voiceValue.classList.remove('ca-ok', 'ca-warn');
         }
 
         paintTrack(snap);
+        const fillPct = progress * (last ? 100 : 50);
+        trackFill.setAttribute('style', `width:${fillPct.toFixed(1)}%`);
+        trackPos.setAttribute('style', `left:${fillPct.toFixed(1)}%`);
+        trackPos.hidden = track.hidden || fillPct < 1.5;
 
+        // 滑块已走过的那段填强调绿（CSS 用 --ca-fill 画轨道）。
+        const volumePct = Math.min(100, Math.max(0, ((snap.volume ?? SETTING_DEFAULTS.volume) - VOLUME_MIN) / (VOLUME_MAX - VOLUME_MIN) * 100));
         volume.value = String(Math.round((snap.volume ?? SETTING_DEFAULTS.volume) * 100));
         volumeValue.textContent = `${Math.round((snap.volume ?? SETTING_DEFAULTS.volume) * 100)}%`;
-        approach.value = String(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
-        approachValue.textContent = formatMetres(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
+        volume.setAttribute('style', `--ca-fill:${volumePct.toFixed(1)}%`);
+        const approachMetres = Number(snap.approachMetres ?? SETTING_DEFAULTS.approachMetres);
+        const approachPct = Math.min(100, Math.max(0, ((approachMetres - APPROACH_MIN) / (APPROACH_MAX - APPROACH_MIN)) * 100));
+        approach.value = String(approachMetres);
+        approachValue.textContent = formatMetres(approachMetres);
+        approach.setAttribute('style', `--ca-fill:${approachPct.toFixed(1)}%`);
         yieldMode.value = snap.voiceYield ?? SETTING_DEFAULTS.voiceYield;
         welcome.checked = snap.welcome === true;
         realDistance.checked = real;
@@ -610,10 +733,15 @@ export function createAppPage(api, ctx) {
         diagLast.textContent = snap.last
           ? `${KIND_LABELS[snap.last] || snap.last}${FORM_LABELS[snap.form] ?? ''}`
           : '—';
+        const yieldStatus = yieldLabel(snap);
+        const yieldReason = snap.yield && YIELD_REASON_LABELS[snap.yield] ? YIELD_REASON_LABELS[snap.yield] : '';
+        // 原因文案和状态同名时（如两边都是「可播报」）不重复写两遍。
         diagYield.textContent =
           !snap.active && !snap.yield
             ? '—'
-            : `${yieldLabel(snap)}${snap.yield && YIELD_REASON_LABELS[snap.yield] ? ` · ${YIELD_REASON_LABELS[snap.yield]}` : ''}`;
+            : yieldReason && yieldReason !== yieldStatus
+              ? `${yieldStatus} · ${yieldReason}`
+              : yieldStatus;
       };
 
       /** 设置面板展示。 */

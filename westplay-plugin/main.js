@@ -315,17 +315,22 @@ export function activate(raw, options = {}) {
     return a.stopKey === b.stopKey && a.destSlug === b.destSlug;
   };
   /**
-   * 是否仍是同一订单（同一条班次）的另一腿：同单、站数不变、段数未变（或未知）、段号没回退。
+   * 是否仍是同一订单（同一条班次）的另一腿：同单、段数未变（或未知）、段号没回退、终点不变。
    * 多段班次换段（如 1/2 → 2/2）时路线几何会变、目标站也会变（sameLeg 为 false），
    * 但欢迎语整单只播一次，不能让 main 先 tick(null) 把欢迎语记录清掉重播；
    * 换段竞态（宿主先推段号、旧路线还在）交给 announcer 的换段挂起处理。
+   *
+   * 不能要求 stopCount 相等：route.coachStops 是剩余站点表，换一段会递减
+   * （实机 12-24 12:16/12:29/12:43：站数 4→3→2→1，每换一段都被当成新单重播欢迎语）。
+   * 只要求站数没有变多，并用整条线路终点 destSlug 兜住换单。
    * @param {any} a @param {any} b
    */
   const sameOrder = (a, b) => {
     if ((a.routeId ?? '') !== (b.routeId ?? '')) return false;
-    if (a.stopCount !== b.stopCount) return false;
     if (b.stageIndex < a.stageIndex) return false;
     if (a.stageCount > 0 && b.stageCount > 0 && a.stageCount !== b.stageCount) return false;
+    if (b.stopCount > a.stopCount) return false;
+    if (a.destSlug && b.destSlug && a.destSlug !== b.destSlug) return false;
     return true;
   };
   /** 空档超时：确认路线没了，才按真正的「行程结束」收口。 */
