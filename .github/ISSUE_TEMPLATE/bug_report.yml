@@ -1,0 +1,54 @@
+name: 错误反馈
+description: 使用中出现错误、崩溃或报站不正常时填写
+title: "[错误] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 客运报站版本
+      description: 例如 v1.8.18
+      placeholder: v1.8.18
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: 游戏与平台版本
+      description: 欧卡2版本、WestPlay 版本（如有）
+      placeholder: ETS2 1.5x / WestPlay x.x
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 具体现象，越详细越好
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 怎么操作会出现这个问题
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 出现……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      description: 正常应该是什么样
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错截图或日志
+      description: 把截图拖进来，或粘贴报错文字
+  - type: input
+    id: system
+    attributes:
+      label: 系统
+      placeholder: Windows 11
