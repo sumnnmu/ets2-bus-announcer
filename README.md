@@ -6,6 +6,7 @@
 适配基准：**WestPlay CN Vision 3.1.2**（Windows x64，ETS2 1.62 / Coaches DLC）。WestPlay 本体请从 [LucianLuu/WestPlay-CN-Vision](https://github.com/LucianLuu/WestPlay-CN-Vision/releases/latest) 下载。
 
 - 下载：[Releases](https://github.com/sumnnmu/ets2-bus-announcer/releases)
+- 官网：[ets2.sjpacc.xyz](https://ets2.sjpacc.xyz/)（国内直连下载、不用梯子，含报站试听与问题反馈）
 - 插件详细说明：[westplay-plugin/README.md](westplay-plugin/README.md)
 
 ## 界面预览
